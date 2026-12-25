@@ -1,0 +1,19 @@
+{
+  "name": "aura-deck",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AuraDeck — Apple-inspired glassmorphic plugin-based all-in-one dashboard & command center",
+  "scripts": {
+    "dev": "concurrently -k -n SERVER,CLIENT -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build && npm --prefix server run build",
+    "start": "NODE_ENV=production npm --prefix server run start",
+    "mobile:sync": "npm --prefix client run build && npx --prefix client cap sync",
+    "mobile:android": "npx --prefix client cap open android",
+    "mobile:ios": "npx --prefix client cap open ios"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

@@ -1,0 +1,368 @@
+@import "tailwindcss";
+@import "react-grid-layout/css/styles.css";
+
+/* =========================================================
+   LIGHT MODE — Apple Pure Frosted White Glass
+   ========================================================= */
+:root {
+  color-scheme: light;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+
+  --canvas-bg: #f3f6fb;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-elevated: rgba(255, 255, 255, 0.88);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.54);
+  --glass-border: rgba(255, 255, 255, 0.85);
+  --glass-outer-stroke: rgba(15, 23, 42, 0.06);
+  --glass-inner-glow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --glass-shadow: 0 10px 30px -8px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --glass-blur: 26px;
+
+  --text-primary: #0f172a;
+  --text-secondary: rgba(15, 23, 42, 0.64);
+  --text-tertiary: rgba(15, 23, 42, 0.44);
+  --surface-hairline: rgba(15, 23, 42, 0.075);
+  --surface-hover: rgba(15, 23, 42, 0.045);
+
+  --grid-cell-border: rgba(15, 23, 42, 0.055);
+  --grid-cell-fill: rgba(255, 255, 255, 0.22);
+  --grid-cell-border-active: rgba(0, 122, 255, 0.22);
+  --grid-cell-fill-active: rgba(0, 122, 255, 0.035);
+
+  --accent-blue: #007AFF;
+  --input-bg: rgba(255, 255, 255, 0.75);
+  --option-bg: #ffffff;
+}
+
+/* =========================================================
+   DARK MODE — Apple Obsidian Liquid Glass
+   ========================================================= */
+.dark {
+  color-scheme: dark;
+
+  --canvas-bg: #090c14;
+  --glass-bg: rgba(22, 26, 37, 0.66);
+  --glass-bg-elevated: rgba(30, 35, 50, 0.86);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.055);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-outer-stroke: rgba(0, 0, 0, 0.45);
+  --glass-inner-glow: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+  --glass-shadow: 0 16px 42px -10px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36);
+  --glass-blur: 28px;
+
+  --text-primary: #f5f7fb;
+  --text-secondary: rgba(245, 247, 251, 0.68);
+  --text-tertiary: rgba(245, 247, 251, 0.44);
+  --surface-hairline: rgba(255, 255, 255, 0.085);
+  --surface-hover: rgba(255, 255, 255, 0.075);
+
+  --grid-cell-border: rgba(255, 255, 255, 0.05);
+  --grid-cell-fill: rgba(255, 255, 255, 0.015);
+  --grid-cell-border-active: rgba(10, 132, 255, 0.32);
+  --grid-cell-fill-active: rgba(10, 132, 255, 0.06);
+
+  --accent-blue: #0A84FF;
+  --input-bg: rgba(15, 19, 29, 0.68);
+  --option-bg: #181c28;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: var(--canvas-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+input,
+select,
+textarea {
+  color: var(--text-primary);
+}
+
+select option {
+  background: var(--option-bg);
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* =========================================================
+   WALLPAPERS — Light & Dark Dual-Tuned Ambient Canvases
+   ========================================================= */
+.wallpaper-aurora {
+  background:
+    radial-gradient(circle at 8% 12%, rgba(168, 213, 255, 0.56) 0%, transparent 44%),
+    radial-gradient(circle at 90% 14%, rgba(216, 194, 255, 0.52) 0%, transparent 44%),
+    radial-gradient(circle at 72% 88%, rgba(168, 236, 240, 0.45) 0%, transparent 46%),
+    radial-gradient(circle at 20% 88%, rgba(255, 218, 232, 0.38) 0%, transparent 44%),
+    linear-gradient(155deg, #f6f8fc 0%, #ecf1f9 52%, #f1f5fb 100%);
+}
+
+.dark .wallpaper-aurora {
+  background:
+    radial-gradient(circle at 10% 14%, rgba(36, 108, 224, 0.32) 0%, transparent 46%),
+    radial-gradient(circle at 88% 16%, rgba(124, 68, 214, 0.28) 0%, transparent 45%),
+    radial-gradient(circle at 64% 90%, rgba(18, 138, 178, 0.22) 0%, transparent 46%),
+    linear-gradient(155deg, #080b12 0%, #0e1422 54%, #0a0e18 100%);
+}
+
+.wallpaper-mist {
+  background:
+    radial-gradient(circle at 18% 18%, rgba(255, 255, 255, 0.92) 0%, transparent 50%),
+    radial-gradient(circle at 84% 82%, rgba(218, 227, 240, 0.72) 0%, transparent 50%),
+    linear-gradient(145deg, #f9fafc 0%, #eef2f7 100%);
+}
+
+.dark .wallpaper-mist {
+  background:
+    radial-gradient(circle at 18% 18%, rgba(64, 78, 102, 0.32) 0%, transparent 50%),
+    radial-gradient(circle at 84% 82%, rgba(45, 58, 82, 0.28) 0%, transparent 50%),
+    linear-gradient(145deg, #0b0e14 0%, #131823 100%);
+}
+
+.wallpaper-sequoia {
+  background:
+    radial-gradient(circle at 14% 14%, rgba(254, 218, 184, 0.52) 0%, transparent 46%),
+    radial-gradient(circle at 86% 20%, rgba(178, 216, 255, 0.54) 0%, transparent 46%),
+    radial-gradient(circle at 52% 92%, rgba(206, 238, 222, 0.45) 0%, transparent 48%),
+    linear-gradient(160deg, #faf7f3 0%, #eef3f9 100%);
+}
+
+.dark .wallpaper-sequoia {
+  background:
+    radial-gradient(circle at 14% 14%, rgba(196, 114, 62, 0.24) 0%, transparent 46%),
+    radial-gradient(circle at 86% 20%, rgba(52, 110, 198, 0.28) 0%, transparent 46%),
+    linear-gradient(160deg, #0d1017 0%, #141925 100%);
+}
+
+.wallpaper-monterey {
+  background:
+    radial-gradient(circle at 14% 22%, rgba(186, 156, 255, 0.5) 0%, transparent 46%),
+    radial-gradient(circle at 84% 72%, rgba(255, 162, 206, 0.38) 0%, transparent 48%),
+    radial-gradient(circle at 52% 10%, rgba(138, 192, 255, 0.44) 0%, transparent 44%),
+    linear-gradient(160deg, #f2effc 0%, #ebf2fc 100%);
+}
+
+.dark .wallpaper-monterey {
+  background:
+    radial-gradient(circle at 14% 22%, rgba(114, 58, 214, 0.38) 0%, transparent 48%),
+    radial-gradient(circle at 84% 72%, rgba(188, 48, 130, 0.26) 0%, transparent 48%),
+    linear-gradient(160deg, #0a0814 0%, #151029 100%);
+}
+
+.wallpaper-midnight {
+  background:
+    radial-gradient(circle at 20% 10%, rgba(186, 230, 253, 0.45) 0%, transparent 46%),
+    radial-gradient(circle at 80% 85%, rgba(199, 210, 254, 0.42) 0%, transparent 46%),
+    linear-gradient(160deg, #f8fafc 0%, #e8eef6 100%);
+}
+
+.dark .wallpaper-midnight {
+  background:
+    radial-gradient(circle at 20% 10%, rgba(56, 189, 248, 0.14) 0%, transparent 45%),
+    radial-gradient(circle at 80% 85%, rgba(99, 102, 241, 0.16) 0%, transparent 48%),
+    linear-gradient(160deg, #06080d 0%, #0e131e 100%);
+}
+
+/* =========================================================
+   UNIFIED GLASS SURFACES
+   ========================================================= */
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(185%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(185%);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 0 0 0.5px var(--glass-outer-stroke), var(--glass-shadow), var(--glass-inner-glow);
+}
+
+.glass-panel-elevated {
+  background: var(--glass-bg-elevated);
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 0 0 0.5px var(--glass-outer-stroke), 0 24px 64px -12px rgba(15, 23, 42, 0.24), var(--glass-inner-glow);
+}
+
+.glass-subtle {
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--surface-hairline);
+}
+
+/* Custom sleek scrollbars */
+.glass-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.glass-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 140, 0.24);
+  border-radius: 999px;
+}
+.glass-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 140, 0.44);
+}
+
+/* =========================================================
+   TRUE 1:1 SQUARE GRID BACKDROP (HIDDEN BY DEFAULT)
+   Only fades in while dragging, resizing, or editing layout
+   ========================================================= */
+.square-grid-backdrop {
+  opacity: 0;
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.layout-editing .square-grid-backdrop,
+.layout-interacting .square-grid-backdrop {
+  opacity: 1;
+}
+
+.fine-grid-cell {
+  border: 1px dashed var(--grid-cell-border-active);
+  background: var(--grid-cell-fill-active);
+  border-radius: 10px;
+}
+
+.react-grid-item {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.react-grid-item.resizing,
+.react-grid-item.react-draggable-dragging {
+  transition: none !important;
+  z-index: 40;
+}
+.react-grid-item.react-draggable-dragging .widget-card-root,
+.react-grid-item.resizing .widget-card-root {
+  box-shadow: 0 0 0 1.5px var(--accent-blue), 0 24px 56px -10px rgba(0, 122, 255, 0.24), var(--glass-inner-glow);
+}
+
+.react-grid-placeholder {
+  background: rgba(0, 122, 255, 0.14) !important;
+  border: 1.5px dashed rgba(0, 122, 255, 0.55) !important;
+  border-radius: 22px !important;
+  opacity: 1 !important;
+}
+
+/* Reset default RGL handle sprite */
+.react-resizable-handle {
+  background-image: none !important;
+  opacity: 0;
+  transition: opacity 150ms ease;
+  z-index: 20;
+}
+
+.layout-editing .react-grid-item .react-resizable-handle,
+.react-grid-item:hover .react-resizable-handle {
+  opacity: 1;
+}
+
+/* Bottom-right corner resize handle (width + height) */
+.react-resizable-handle-se {
+  width: 24px !important;
+  height: 24px !important;
+  right: 3px !important;
+  bottom: 3px !important;
+  cursor: nwse-resize;
+}
+.react-resizable-handle-se::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid var(--text-tertiary);
+  border-bottom: 2px solid var(--text-tertiary);
+  border-bottom-right-radius: 4px;
+  transition: border-color 140ms ease;
+}
+.react-resizable-handle-se:hover::after {
+  border-color: var(--accent-blue);
+}
+
+/* Right edge handle (width only) */
+.react-resizable-handle-e {
+  width: 10px !important;
+  height: 44% !important;
+  top: 28% !important;
+  right: -2px !important;
+  cursor: ew-resize;
+}
+.react-resizable-handle-e::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--text-tertiary);
+  opacity: 0.45;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.react-resizable-handle-e:hover::after {
+  background: var(--accent-blue);
+  opacity: 1;
+}
+
+/* Bottom edge handle (height only) */
+.react-resizable-handle-s {
+  height: 10px !important;
+  width: 44% !important;
+  left: 28% !important;
+  bottom: -2px !important;
+  cursor: ns-resize;
+}
+.react-resizable-handle-s::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  transform: translateX(-50%);
+  height: 3px;
+  width: 28px;
+  border-radius: 999px;
+  background: var(--text-tertiary);
+  opacity: 0.45;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.react-resizable-handle-s:hover::after {
+  background: var(--accent-blue);
+  opacity: 1;
+}
+
+/* Safe area padding for Capacitor Mobile Apps */
+.safe-top {
+  padding-top: max(10px, env(safe-area-inset-top));
+}
+.safe-bottom {
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 rgba(255, 45, 85, 0.45); }
+  70% { box-shadow: 0 0 0 10px rgba(255, 45, 85, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 45, 85, 0); }
+}
+.alert-pulse {
+  animation: pulseRing 2s infinite;
+}
