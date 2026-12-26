@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Sparkles,
   Terminal,
+  TrendingUp,
   Zap,
 } from 'lucide-react';
 import type { PluginManifest } from '@shared/types';
@@ -67,6 +68,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string; style?:
   Newspaper,
   ShieldAlert,
   Terminal,
+  TrendingUp,
   Bell,
   Puzzle,
   Zap,

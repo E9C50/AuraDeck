@@ -14,6 +14,7 @@ import { hotSearchPlugin } from './plugins/hotSearch.js';
 import { newsAggregatorPlugin } from './plugins/newsAggregator.js';
 import { screepsProgressPlugin } from './plugins/screepsProgress.js';
 import { screepsResourcesPlugin } from './plugins/screepsResources.js';
+import { screepsResourceTrendPlugin } from './plugins/screepsResourceTrend.js';
 import { screepsCombatPlugin } from './plugins/screepsCombat.js';
 import { githubActivityPlugin } from './plugins/githubActivity.js';
 
@@ -57,6 +58,7 @@ async function bootstrap() {
   pluginEngine.register(newsAggregatorPlugin);
   pluginEngine.register(screepsProgressPlugin);
   pluginEngine.register(screepsResourcesPlugin);
+  pluginEngine.register(screepsResourceTrendPlugin);
   pluginEngine.register(screepsCombatPlugin);
   pluginEngine.register(githubActivityPlugin);
 

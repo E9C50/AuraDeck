@@ -1,7 +1,10 @@
-import type { PluginConfigField } from '../../../shared/types.js';
+import zlib from 'node:zlib';
+import type { PluginConfigField, ScreepsServerPreset } from '../../../shared/types.js';
+import { getGlobalSettings, type ScreepsTelemetryInput } from '../core/db.js';
 import type { ServerPluginContext } from '../core/pluginEngine.js';
 
 export interface SingleScreepsServerConfig {
+  presetId?: string;
   serverName: string;
   serverType: 'mmo' | 'private';
   serverUrl: string;
@@ -9,6 +12,16 @@ export interface SingleScreepsServerConfig {
   authToken: string;
   accountEmail: string;
   accountPassword: string;
+  defaultPlayer?: string;
+}
+
+export function listGlobalScreepsPresets(): ScreepsServerPreset[] {
+  return getGlobalSettings().screeps?.servers ?? [];
+}
+
+export function findGlobalScreepsPreset(presetId?: string): ScreepsServerPreset | null {
+  if (!presetId) return null;
+  return listGlobalScreepsPresets().find((s) => s.id === presetId) ?? null;
 }
 
 export interface ScreepsRoomRef {
@@ -62,7 +75,13 @@ export function buildSingleServerConfigSchema(extraFields: PluginConfigField[]):
       key: 'cardTitle',
       label: '自定义卡片标题 (可选)',
       type: 'text',
-      placeholder: '如 官服 shard3 / 本地私服',
+      placeholder: '如 官服全服 / 本地私服',
+      defaultValue: '',
+    },
+    {
+      key: 'serverPresetId',
+      label: 'Screeps 服务器 (优先使用全局预设)',
+      type: 'screepsServer',
       defaultValue: '',
     },
     {
@@ -120,6 +139,23 @@ export function buildSingleServerConfigSchema(extraFields: PluginConfigField[]):
 }
 
 export function extractServerConfig(cfg: Record<string, unknown>): SingleScreepsServerConfig {
+  const presetId = String(cfg.serverPresetId || '').trim();
+  const preset = findGlobalScreepsPreset(presetId);
+  if (preset) {
+    const serverType = preset.serverType === 'private' ? 'private' : 'mmo';
+    return {
+      presetId: preset.id,
+      serverName: String(preset.name || '官服 MMO').trim(),
+      serverType,
+      serverUrl: String(preset.serverUrl || 'https://screeps.com').trim().replace(/\/+$/, ''),
+      shard: String(preset.shard || (serverType === 'private' ? 'shard0' : '')).trim(),
+      authToken: String(preset.authToken || '').trim(),
+      accountEmail: String(preset.accountEmail || '').trim(),
+      accountPassword: String(preset.accountPassword || ''),
+      defaultPlayer: String(preset.defaultPlayer || '').trim(),
+    };
+  }
+
   const serverType = cfg.serverType === 'private' ? 'private' : 'mmo';
   return {
     serverName: String(cfg.serverName || '官服 MMO').trim(),
@@ -198,4 +234,134 @@ export function formatEtaHours(hours: number): string {
     return `${h}小时 ${m}分`;
   }
   return `${Math.max(1, Math.round(hours * 60))} 分钟`;
+}
+
+export function decodeScreepsMemory(raw: unknown): unknown {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string' && raw.startsWith('gz:')) {
+    try {
+      const buf = Buffer.from(raw.slice(3), 'base64');
+      return JSON.parse(zlib.gunzipSync(buf).toString('utf8'));
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+export interface ScreepsMeTelemetry {
+  credits: number | null;
+  totalCpuLimit: number | null;
+  cpuShard: Record<string, number>;
+}
+
+/**
+ * Fetch per-shard CPU used, CPU limit, Bucket (from Memory.stats.cpu) and account CR balance (from /api/auth/me).
+ */
+export async function fetchScreepsShardTelemetry(
+  ctx: ServerPluginContext,
+  srv: SingleScreepsServerConfig,
+  headers: Record<string, string>,
+  shards: string[],
+  existingMe?: { username?: string; gcl?: number; power?: number; money?: number; cpu?: number; cpuShard?: Record<string, number> }
+): Promise<{
+  username: string | null;
+  gcl: number | null;
+  power: number | null;
+  credits: number | null;
+  totalCpuLimit: number | null;
+  entries: ScreepsTelemetryInput[];
+}> {
+  let username: string | null = existingMe?.username ? String(existingMe.username) : null;
+  let gcl: number | null =
+    typeof existingMe?.gcl === 'number' && Number.isFinite(existingMe.gcl) ? existingMe.gcl : null;
+  let power: number | null =
+    typeof existingMe?.power === 'number' && Number.isFinite(existingMe.power) ? existingMe.power : null;
+  let credits: number | null =
+    typeof existingMe?.money === 'number' && Number.isFinite(existingMe.money) ? existingMe.money : null;
+  let totalCpuLimit: number | null =
+    typeof existingMe?.cpu === 'number' && Number.isFinite(existingMe.cpu) ? existingMe.cpu : null;
+  let cpuShard: Record<string, number> = existingMe?.cpuShard ?? {};
+
+  if (credits === null && Object.keys(headers).length > 0) {
+    try {
+      const me = await ctx.fetchJson<{
+        username?: string;
+        gcl?: number;
+        power?: number;
+        money?: number;
+        cpu?: number;
+        cpuShard?: Record<string, number>;
+      }>(
+        `${srv.serverUrl}/api/auth/me`,
+        { headers, timeoutMs: 4500 }
+      );
+      if (me.username) username = String(me.username);
+      if (typeof me.gcl === 'number' && Number.isFinite(me.gcl)) gcl = me.gcl;
+      if (typeof me.power === 'number' && Number.isFinite(me.power)) power = me.power;
+      if (typeof me.money === 'number' && Number.isFinite(me.money)) credits = me.money;
+      if (typeof me.cpu === 'number' && Number.isFinite(me.cpu)) totalCpuLimit = me.cpu;
+      if (me.cpuShard) cpuShard = me.cpuShard;
+    } catch {
+      // ignore
+    }
+  }
+
+  const targetShards =
+    shards.length > 0
+      ? shards
+      : Object.entries(cpuShard)
+          .filter(([, limit]) => Number(limit) > 0)
+          .map(([sh]) => sh)
+          .sort();
+
+  const entries: ScreepsTelemetryInput[] = [];
+  if (Object.keys(headers).length > 0 || srv.serverType === 'private') {
+    for (const sh of targetShards) {
+      let cpuUsed: number | null = null;
+      let cpuLimit: number | null =
+        typeof cpuShard[sh] === 'number' && Number.isFinite(cpuShard[sh]) ? cpuShard[sh] : null;
+      let bucket: number | null = null;
+
+      try {
+        const shQ = srv.serverType === 'mmo' && sh ? `&shard=${encodeURIComponent(sh)}` : '';
+        const memRes = await ctx.fetchJson<{ ok?: number; data?: unknown }>(
+          `${srv.serverUrl}/api/user/memory?path=stats.cpu${shQ}`,
+          { headers, timeoutMs: 4500 }
+        );
+        const decoded = decodeScreepsMemory(memRes.data) as {
+          used?: number;
+          limit?: number;
+          bucket?: number;
+        } | null;
+        if (decoded && typeof decoded === 'object') {
+          if (typeof decoded.used === 'number' && Number.isFinite(decoded.used)) cpuUsed = decoded.used;
+          if (typeof decoded.limit === 'number' && Number.isFinite(decoded.limit)) cpuLimit = decoded.limit;
+          if (typeof decoded.bucket === 'number' && Number.isFinite(decoded.bucket)) bucket = Math.round(decoded.bucket);
+        }
+      } catch {
+        // ignore shards without Memory.stats.cpu
+      }
+
+      if (
+        cpuUsed !== null ||
+        bucket !== null ||
+        cpuLimit !== null ||
+        credits !== null ||
+        gcl !== null ||
+        power !== null
+      ) {
+        entries.push({ shard: sh, cpuUsed, cpuLimit, bucket, credits, gclPoints: gcl, gplPoints: power });
+      }
+    }
+  }
+
+  return { username, gcl, power, credits, totalCpuLimit, entries };
 }

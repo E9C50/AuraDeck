@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Responsive, type Layouts } from 'react-grid-layout';
+import GridLayout, { type Layout } from 'react-grid-layout';
 import {
   Bell,
   LayoutGrid,
   Lock,
+  Monitor,
   Moon,
   Plus,
   Puzzle,
   RotateCcw,
   Settings,
   SlidersHorizontal,
+  Smartphone,
   Sun,
+  Tablet,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -31,28 +34,97 @@ import { getPluginWidget } from './sdk/registry';
 import { ActionButton } from './sdk/ui';
 import { NotificationCenter, ToastStack } from './components/NotificationCenter';
 import { PluginConfigModal, PluginManagerModal } from './components/PluginConfigModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 
-// Ultra-fine 1:1 SQUARE grid spec (48 cols on desktop -> ~24-34px crisp squares)
-const GRID_BREAKPOINTS = { lg: 1200, md: 820, sm: 540, xs: 0 } as const;
-const GRID_COLS = { lg: 48, md: 24, sm: 12, xs: 6 } as const;
+// Three independent device layout profiles — saved ONLY per browser in localStorage (never cross-device synced!)
+type DeviceProfile = 'desktop' | 'tablet' | 'mobile';
+type BrowserLayoutsStore = Record<DeviceProfile, Record<string, GridLayoutItem[]>>;
+
+const BROWSER_LAYOUTS_STORAGE_KEY = 'auradeck_browser_layouts_v1';
+const BROWSER_ACTIVE_PANEL_KEY = 'auradeck_active_panel_v1';
+
 const GRID_MARGIN: [number, number] = [6, 6];
 const GRID_PADDING: [number, number] = [10, 10];
 
-type BreakpointKey = keyof typeof GRID_COLS;
+const DEVICE_PROFILE_SPEC: Record<
+  DeviceProfile,
+  {
+    label: string;
+    cols: number;
+    staticViewport: boolean;
+    minW: number;
+    minH: number;
+  }
+> = {
+  desktop: { label: '电脑版', cols: 48, staticViewport: true, minW: 5, minH: 4 },
+  tablet: { label: '平板版', cols: 24, staticViewport: false, minW: 6, minH: 4 },
+  mobile: { label: '手机版', cols: 12, staticViewport: false, minW: 6, minH: 4 },
+};
 
 const DEFAULT_SETTINGS: GlobalSettings = {
   napcat: { enabled: false, httpUrl: 'http://127.0.0.1:3000', token: '', defaultUserId: '', defaultGroupId: '' },
   email: { enabled: false, host: 'smtp.qq.com', port: 465, secure: true, user: '', pass: '', from: '', to: '' },
   notifications: { enabled: true, sound: true, defaultChannels: ['system'] },
   appearance: { theme: 'light', wallpaper: 'aurora', blurIntensity: 'normal', compactMobile: false },
+  screeps: { servers: [] },
 };
 
-function getBreakpointForWidth(width: number): BreakpointKey {
-  if (width >= GRID_BREAKPOINTS.lg) return 'lg';
-  if (width >= GRID_BREAKPOINTS.md) return 'md';
-  if (width >= GRID_BREAKPOINTS.sm) return 'sm';
-  return 'xs';
+function getDeviceProfileForWidth(width: number): DeviceProfile {
+  if (width >= 1024) return 'desktop';
+  if (width >= 640) return 'tablet';
+  return 'mobile';
+}
+
+function emptyBrowserLayoutsStore(): BrowserLayoutsStore {
+  return { desktop: {}, tablet: {}, mobile: {} };
+}
+
+function loadBrowserLayoutsStore(): BrowserLayoutsStore {
+  try {
+    const raw = localStorage.getItem(BROWSER_LAYOUTS_STORAGE_KEY);
+    if (!raw) return emptyBrowserLayoutsStore();
+    const parsed = JSON.parse(raw) as Partial<BrowserLayoutsStore>;
+    return {
+      desktop: parsed.desktop && typeof parsed.desktop === 'object' ? parsed.desktop : {},
+      tablet: parsed.tablet && typeof parsed.tablet === 'object' ? parsed.tablet : {},
+      mobile: parsed.mobile && typeof parsed.mobile === 'object' ? parsed.mobile : {},
+    };
+  } catch {
+    return emptyBrowserLayoutsStore();
+  }
+}
+
+function saveBrowserLayoutsStore(store: BrowserLayoutsStore): void {
+  try {
+    localStorage.setItem(BROWSER_LAYOUTS_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function preferredCardSizeForDevice(pluginId: string, profile: DeviceProfile): { w: number; h: number } {
+  if (profile === 'mobile') {
+    if (pluginId === 'screeps-resources') return { w: 12, h: 14 };
+    if (['ai-quota', 'github-activity', 'calendar', 'schedule', 'screeps-resource-trend'].includes(pluginId)) {
+      return { w: 12, h: 10 };
+    }
+    return { w: 12, h: 8 };
+  }
+  if (profile === 'tablet') {
+    if (pluginId === 'screeps-resources') return { w: 24, h: 13 };
+    if (['ai-quota', 'github-activity', 'calendar', 'schedule', 'screeps-resource-trend'].includes(pluginId)) {
+      return { w: 12, h: 9 };
+    }
+    return { w: 12, h: 7 };
+  }
+  // Desktop (48 cols)
+  if (pluginId === 'screeps-resources') return { w: 26, h: 16 };
+  if (pluginId === 'screeps-resource-trend') return { w: 12, h: 9 };
+  if (['ai-quota', 'github-activity'].includes(pluginId)) return { w: 11, h: 9 };
+  if (['weather', 'server-monitor', 'screeps-progress', 'screeps-combat'].includes(pluginId)) {
+    return { w: 11, h: 5 };
+  }
+  return { w: 11, h: 6 };
 }
 
 function getPanelWidgets(panel: WorkspacePanel): WidgetInstanceRef[] {
@@ -251,23 +323,30 @@ function buildDefaultWorkspaces(plugins: PluginStateSummary[], maxRows: number):
 function findFreeGridSlot(
   existing: GridLayoutItem[],
   cols: number,
-  maxRows: number,
+  maxRows: number | null,
   w: number,
   h: number
 ): { x: number; y: number; w: number; h: number } | null {
-  const trySizes: Array<[number, number]> = [
-    [w, h],
-    [Math.max(5, Math.floor(w * 0.75)), Math.max(4, Math.floor(h * 0.75))],
-    [Math.min(6, cols), 5],
-    [Math.min(5, cols), 4],
-  ];
+  const trySizes: Array<[number, number]> =
+    maxRows !== null
+      ? [
+          [w, h],
+          [Math.max(5, Math.floor(w * 0.75)), Math.max(4, Math.floor(h * 0.75))],
+          [Math.min(6, cols), 5],
+          [Math.min(5, cols), 4],
+        ]
+      : [[w, h]];
+
   const collides = (ax: number, ay: number, aw: number, ah: number) =>
     existing.some((b) => ax < b.x + b.w && ax + aw > b.x && ay < b.y + b.h && ay + ah > b.y);
 
+  const maxExistingY = existing.reduce((m, b) => Math.max(m, b.y + b.h), 0);
+
   for (const [tw, th] of trySizes) {
     const cw = Math.min(tw, cols);
-    const ch = Math.min(th, maxRows);
-    for (let y = 0; y <= maxRows - ch; y++) {
+    const ch = maxRows !== null ? Math.min(th, maxRows) : th;
+    const searchMaxY = maxRows !== null ? maxRows - ch : maxExistingY + 40;
+    for (let y = 0; y <= searchMaxY; y++) {
       for (let x = 0; x <= cols - cw; x++) {
         if (!collides(x, y, cw, ch)) {
           return { x, y, w: cw, h: ch };
@@ -278,35 +357,149 @@ function findFreeGridSlot(
   return null;
 }
 
-function clampLayoutsToViewport(layouts: ResponsiveLayouts, maxRows: number): ResponsiveLayouts {
-  const safeMax = Math.max(8, maxRows);
-  const clampList = (list: GridLayoutItem[], colLimit: number): GridLayoutItem[] => {
-    const maxBottom = list.reduce((m, it) => Math.max(m, it.y + it.h), 0);
-    const scaleY = maxBottom > safeMax ? safeMax / maxBottom : 1;
+function buildDefaultLayoutForDevice(
+  widgets: WidgetInstanceRef[],
+  profile: DeviceProfile,
+  desktopMaxRows: number,
+  desktopSeed?: GridLayoutItem[]
+): GridLayoutItem[] {
+  const spec = DEVICE_PROFILE_SPEC[profile];
 
-    return list.map((it) => {
-      const h = Math.max(3, Math.min(safeMax, Math.floor(it.h * scaleY)));
-      const y = Math.max(0, Math.min(safeMax - h, Math.floor(it.y * scaleY)));
-      const w = Math.max(2, Math.min(colLimit, it.w));
-      const x = Math.max(0, Math.min(colLimit - w, it.x));
+  // For desktop first load in this browser, seed cleanly from server's lg layout if present
+  if (profile === 'desktop' && desktopSeed && desktopSeed.length > 0) {
+    const widgetSet = new Set(widgets.map((w) => w.instanceId));
+    const seeded = desktopSeed
+      .filter((it) => widgetSet.has(it.i))
+      .map((it) => ({
+        i: it.i,
+        x: Math.max(0, Math.min(spec.cols - Math.min(it.w, spec.cols), it.x)),
+        y: Math.max(0, it.y),
+        w: Math.max(spec.minW, Math.min(spec.cols, it.w)),
+        h: Math.max(spec.minH, it.h),
+        minW: spec.minW,
+        minH: spec.minH,
+      }));
+    const seededIds = new Set(seeded.map((it) => it.i));
+    for (const wRef of widgets) {
+      if (seededIds.has(wRef.instanceId)) continue;
+      const pref = preferredCardSizeForDevice(wRef.pluginId, 'desktop');
+      const slot = findFreeGridSlot(seeded, spec.cols, desktopMaxRows, pref.w, pref.h) ?? {
+        x: 0,
+        y: seeded.reduce((m, b) => Math.max(m, b.y + b.h), 0),
+        w: Math.min(pref.w, spec.cols),
+        h: pref.h,
+      };
+      seeded.push({ i: wRef.instanceId, ...slot, minW: spec.minW, minH: spec.minH });
+    }
+    return seeded;
+  }
+
+  // Fresh, spacious, non-overlapping layout tailored to tablet (24 cols) / mobile (12 cols) / desktop (48 cols)
+  const placed: GridLayoutItem[] = [];
+  for (const wRef of widgets) {
+    const pref = preferredCardSizeForDevice(wRef.pluginId, profile);
+    const slot = findFreeGridSlot(
+      placed,
+      spec.cols,
+      profile === 'desktop' ? desktopMaxRows : null,
+      pref.w,
+      pref.h
+    ) ?? {
+      x: 0,
+      y: placed.reduce((m, b) => Math.max(m, b.y + b.h), 0),
+      w: Math.min(pref.w, spec.cols),
+      h: pref.h,
+    };
+    placed.push({
+      i: wRef.instanceId,
+      x: slot.x,
+      y: slot.y,
+      w: slot.w,
+      h: slot.h,
+      minW: spec.minW,
+      minH: spec.minH,
+    });
+  }
+  return placed;
+}
+
+/**
+ * Reconcile this browser's local layout for (profile, panel) with the server-synced widget list:
+ * - Preserves EVERY existing card's local position/size untouched
+ * - Drops cards deleted on another device
+ * - Auto-places ONLY cards newly added on another device
+ */
+function reconcileLayoutForDevice(
+  panel: WorkspacePanel,
+  profile: DeviceProfile,
+  savedLocal: GridLayoutItem[] | undefined,
+  desktopMaxRows: number
+): GridLayoutItem[] {
+  const widgets = getPanelWidgets(panel);
+  const spec = DEVICE_PROFILE_SPEC[profile];
+
+  if (!savedLocal || savedLocal.length === 0) {
+    return buildDefaultLayoutForDevice(widgets, profile, desktopMaxRows, panel.layouts?.lg);
+  }
+
+  const widgetIds = new Set(widgets.map((w) => w.instanceId));
+  const kept: GridLayoutItem[] = savedLocal
+    .filter((it) => widgetIds.has(it.i))
+    .map((it) => {
+      const w = Math.max(spec.minW, Math.min(spec.cols, it.w));
+      const x = Math.max(0, Math.min(spec.cols - w, it.x));
       return {
         ...it,
         x,
-        y,
+        y: Math.max(0, it.y),
         w,
-        h,
-        minW: Math.min(it.minW ?? 4, colLimit),
-        minH: Math.min(it.minH ?? 3, safeMax),
+        h: Math.max(spec.minH, it.h),
+        minW: spec.minW,
+        minH: spec.minH,
       };
     });
-  };
 
-  return {
-    lg: clampList(layouts.lg ?? [], GRID_COLS.lg),
-    md: clampList(layouts.md ?? [], GRID_COLS.md),
-    sm: clampList(layouts.sm ?? [], GRID_COLS.sm),
-    xs: clampList(layouts.xs ?? [], GRID_COLS.xs),
-  };
+  const keptIds = new Set(kept.map((it) => it.i));
+  for (const wRef of widgets) {
+    if (keptIds.has(wRef.instanceId)) continue;
+    const pref = preferredCardSizeForDevice(wRef.pluginId, profile);
+    const slot = findFreeGridSlot(
+      kept,
+      spec.cols,
+      profile === 'desktop' ? desktopMaxRows : null,
+      pref.w,
+      pref.h
+    ) ?? {
+      x: 0,
+      y: kept.reduce((m, b) => Math.max(m, b.y + b.h), 0),
+      w: Math.min(pref.w, spec.cols),
+      h: pref.h,
+    };
+    kept.push({
+      i: wRef.instanceId,
+      x: slot.x,
+      y: slot.y,
+      w: slot.w,
+      h: slot.h,
+      minW: spec.minW,
+      minH: spec.minH,
+    });
+  }
+
+  return kept;
+}
+
+/** In-memory display clamping for desktop static viewport ONLY — NEVER persisted back over saved coordinates! */
+function clampDesktopDisplayOnly(items: GridLayoutItem[], maxRows: number): GridLayoutItem[] {
+  const safeMax = Math.max(8, maxRows);
+  const maxBottom = items.reduce((m, it) => Math.max(m, it.y + it.h), 0);
+  if (maxBottom <= safeMax) return items;
+  const scaleY = safeMax / maxBottom;
+  return items.map((it) => {
+    const h = Math.max(3, Math.min(safeMax, Math.floor(it.h * scaleY)));
+    const y = Math.max(0, Math.min(safeMax - h, Math.floor(it.y * scaleY)));
+    return { ...it, y, h, minH: Math.min(it.minH ?? 4, h) };
+  });
 }
 
 function normalizeWorkspaces(ws: WorkspacesState): WorkspacesState {
@@ -365,19 +558,21 @@ export default function App() {
   const [plugins, setPlugins] = useState<PluginStateSummary[]>([]);
   const [instancesMap, setInstancesMap] = useState<Record<string, PluginInstanceState>>({});
   const [workspaces, setWorkspaces] = useState<WorkspacesState>({ activeId: 'overview', panels: [] });
+  const [browserLayouts, setBrowserLayouts] = useState<BrowserLayoutsStore>(loadBrowserLayoutsStore);
   const [settings, setSettings] = useState<GlobalSettings>(DEFAULT_SETTINGS);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
 
   const [isEditingLayout, setIsEditingLayout] = useState(false);
   const [isInteracting, setIsInteracting] = useState(false);
-  const [layoutLocked, setLayoutLocked] = useState(false);
+  const [layoutLocked, setLayoutLocked] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [addingPanel, setAddingPanel] = useState(false);
   const [newPanelName, setNewPanelName] = useState('');
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('appearance');
   const [pluginMgrOpen, setPluginMgrOpen] = useState(false);
   const [configInstanceId, setConfigInstanceId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; title: string; body?: string; level?: string }>>([]);
@@ -415,8 +610,9 @@ export default function App() {
     return () => ro.disconnect();
   }, []);
 
-  const activeBreakpoint = useMemo(() => getBreakpointForWidth(canvasSize.w), [canvasSize.w]);
-  const cols = GRID_COLS[activeBreakpoint];
+  const deviceProfile = useMemo(() => getDeviceProfileForWidth(canvasSize.w), [canvasSize.w]);
+  const deviceSpec = DEVICE_PROFILE_SPEC[deviceProfile];
+  const cols = deviceSpec.cols;
   const squareCellSize = useMemo(() => {
     const usableW = canvasSize.w - GRID_PADDING[0] * 2 - GRID_MARGIN[0] * (cols - 1);
     return Math.max(16, usableW / cols);
@@ -429,6 +625,14 @@ export default function App() {
 
   const maxRowsRef = useRef(maxRows);
   maxRowsRef.current = maxRows;
+
+  const updateBrowserLayouts = useCallback((updater: (prev: BrowserLayoutsStore) => BrowserLayoutsStore) => {
+    setBrowserLayouts((prev) => {
+      const next = updater(prev);
+      saveBrowserLayoutsStore(next);
+      return next;
+    });
+  }, []);
 
   const saveTimer = useRef<number | null>(null);
   const initializedRef = useRef(false);
@@ -519,10 +723,22 @@ export default function App() {
         }
         setInstancesMap(initialMap);
 
-        const ws =
+        const wsRaw =
           wRes.workspaces && wRes.workspaces.panels.length > 0
             ? normalizeWorkspaces(wRes.workspaces)
             : buildDefaultWorkspaces(pRes.plugins, maxRowsRef.current);
+
+        // Keep active panel selection per browser when valid, falling back to server default
+        let localActiveId = wsRaw.activeId;
+        try {
+          const savedActive = localStorage.getItem(BROWSER_ACTIVE_PANEL_KEY);
+          if (savedActive && wsRaw.panels.some((p) => p.id === savedActive)) {
+            localActiveId = savedActive;
+          }
+        } catch {
+          // ignore
+        }
+        const ws: WorkspacesState = { ...wsRaw, activeId: localActiveId };
         setWorkspaces(ws);
         setSettings(sRes.settings);
         setNotifications(nRes.notifications);
@@ -578,10 +794,19 @@ export default function App() {
 
   const activeWidgets = useMemo(() => (activePanel ? getPanelWidgets(activePanel) : []), [activePanel]);
 
-  const clampedActiveLayouts = useMemo(() => {
-    if (!activePanel) return { lg: [], md: [], sm: [], xs: [] };
-    return clampLayoutsToViewport(activePanel.layouts, maxRows);
-  }, [activePanel, maxRows]);
+  // Active layout for THIS browser + THIS device profile (desktop / tablet / mobile), reconciled with server-synced widgets
+  const activeDeviceLayout = useMemo(() => {
+    if (!activePanel) return [] as GridLayoutItem[];
+    const savedLocal = browserLayouts[deviceProfile]?.[activePanel.id];
+    const reconciled = reconcileLayoutForDevice(activePanel, deviceProfile, savedLocal, maxRows);
+    return deviceSpec.staticViewport ? clampDesktopDisplayOnly(reconciled, maxRows) : reconciled;
+  }, [activePanel, browserLayouts, deviceProfile, deviceSpec.staticViewport, maxRows]);
+
+  const backdropRows = useMemo(() => {
+    if (deviceSpec.staticViewport) return maxRows;
+    const contentBottom = activeDeviceLayout.reduce((m, it) => Math.max(m, it.y + it.h), 0);
+    return Math.max(maxRows, contentBottom + 4);
+  }, [deviceSpec.staticViewport, maxRows, activeDeviceLayout]);
 
   const handleRefreshInstance = useCallback(async (pluginId: string, instanceId: string) => {
     setLoadingMap((m) => ({ ...m, [instanceId]: true }));
@@ -629,36 +854,69 @@ export default function App() {
   );
 
   const handleSwitchPanel = (panelId: string) => {
-    setWorkspaces((prev) => {
-      const next = { ...prev, activeId: panelId };
-      persistWorkspaces(next);
-      return next;
-    });
+    try {
+      localStorage.setItem(BROWSER_ACTIVE_PANEL_KEY, panelId);
+    } catch {
+      // ignore
+    }
+    setWorkspaces((prev) => ({ ...prev, activeId: panelId }));
     const target = workspaces.panels.find((p) => p.id === panelId);
     if (target) void hydratePanelInstances(getPanelWidgets(target));
   };
 
-  const handleLayoutChange = useCallback(
-    (_current: unknown, allLayouts: Layouts) => {
+  /**
+   * Persist layout ONLY when the user finishes dragging or resizing a card,
+   * and ONLY into THIS browser's localStorage under the active device profile (desktop / tablet / mobile).
+   * Never syncs card geometry back to server or other browsers/devices!
+   */
+  const commitActiveDeviceLayout = useCallback(
+    (nextLayout: Layout[]) => {
       if (!initializedRef.current || !activePanel) return;
-      const clamped = clampLayoutsToViewport(allLayouts as unknown as ResponsiveLayouts, maxRowsRef.current);
-      setWorkspaces((prev) => {
-        const next: WorkspacesState = {
-          ...prev,
-          panels: prev.panels.map((p) => (p.id === activePanel.id ? { ...p, layouts: clamped } : p)),
-        };
-        persistWorkspaces(next);
-        return next;
-      });
+      const spec = DEVICE_PROFILE_SPEC[deviceProfile];
+      const cleaned: GridLayoutItem[] = nextLayout.map((it) => ({
+        i: it.i,
+        x: Math.max(0, Math.min(spec.cols - Math.min(it.w, spec.cols), it.x)),
+        y: Math.max(0, it.y),
+        w: Math.max(spec.minW, Math.min(spec.cols, it.w)),
+        h: Math.max(spec.minH, it.h),
+        minW: spec.minW,
+        minH: spec.minH,
+      }));
+      updateBrowserLayouts((prev) => ({
+        ...prev,
+        [deviceProfile]: {
+          ...prev[deviceProfile],
+          [activePanel.id]: cleaned,
+        },
+      }));
     },
-    [activePanel, persistWorkspaces]
+    [activePanel, deviceProfile, updateBrowserLayouts]
   );
+
+  const handleResetCurrentDeviceLayout = () => {
+    if (!activePanel) return;
+    const fresh = buildDefaultLayoutForDevice(
+      activeWidgets,
+      deviceProfile,
+      maxRowsRef.current,
+      deviceProfile === 'desktop' ? activePanel.layouts?.lg : undefined
+    );
+    updateBrowserLayouts((prev) => ({
+      ...prev,
+      [deviceProfile]: {
+        ...prev[deviceProfile],
+        [activePanel.id]: fresh,
+      },
+    }));
+    setMenuOpen(false);
+    pushToast(`已重置本机「${deviceSpec.label}」排版`, '其他设备及卡片配置不受影响');
+  };
 
   /**
    * Add a brand-new independent card instance of ANY plugin onto the active panel!
-   * Supports unlimited duplicates, each with completely isolated config & storage.
+   * When duplicated from an existing card (`sourceInstanceId`), keeps the EXACT same width & height as that card!
    */
-  const handleAddWidgetInstance = async (pluginId: string) => {
+  const handleAddWidgetInstance = async (pluginId: string, sourceInstanceId?: string) => {
     if (!activePanel) return;
 
     const currentWidgets = getPanelWidgets(activePanel);
@@ -667,51 +925,92 @@ export default function App() {
       ? `${pluginId}__${Date.now().toString(36).slice(-5)}`
       : pluginId;
 
-    const currentLg = activePanel.layouts.lg ?? [];
-    const targetW = 12;
-    const targetH = Math.min(9, Math.max(4, Math.floor(maxRowsRef.current / 2)));
-    const freeLg = findFreeGridSlot(currentLg, GRID_COLS.lg, maxRowsRef.current, targetW, targetH);
+    const srcItem = sourceInstanceId
+      ? activeDeviceLayout.find((it) => it.i === sourceInstanceId)
+      : undefined;
+    const pref = srcItem
+      ? { w: Math.min(deviceSpec.cols, srcItem.w), h: srcItem.h }
+      : preferredCardSizeForDevice(pluginId, deviceProfile);
 
-    if (!freeLg && activeBreakpoint === 'lg') {
+    // When duplicating from a card, strictly look for an exact-size slot first so size stays identical
+    const exactOnly = Boolean(srcItem);
+    let freeSlot = exactOnly
+      ? findFreeGridSlot(
+          activeDeviceLayout,
+          deviceSpec.cols,
+          deviceSpec.staticViewport ? maxRowsRef.current : null,
+          pref.w,
+          pref.h
+        )
+      : null;
+
+    if (exactOnly && freeSlot && (freeSlot.w !== pref.w || freeSlot.h !== pref.h)) {
+      // Check if an exact-size slot wasn't available in static viewport; keep exact size if non-static
+      if (!deviceSpec.staticViewport) {
+        freeSlot = {
+          x: 0,
+          y: activeDeviceLayout.reduce((m, b) => Math.max(m, b.y + b.h), 0),
+          w: pref.w,
+          h: pref.h,
+        };
+      }
+    }
+
+    if (!exactOnly) {
+      freeSlot = findFreeGridSlot(
+        activeDeviceLayout,
+        deviceSpec.cols,
+        deviceSpec.staticViewport ? maxRowsRef.current : null,
+        pref.w,
+        pref.h
+      );
+    }
+
+    if (!freeSlot && deviceSpec.staticViewport) {
       pushToast('当前面板暂无足够空位', '请先缩小或移除一张卡片，腾出空白网格后再添加', 'warning');
       return;
     }
 
+    const placedSlot = freeSlot ?? {
+      x: 0,
+      y: activeDeviceLayout.reduce((m, b) => Math.max(m, b.y + b.h), 0),
+      w: Math.min(pref.w, deviceSpec.cols),
+      h: pref.h,
+    };
+
     const newRef: WidgetInstanceRef = { instanceId, pluginId };
 
+    // 1. Place new card in THIS browser's active device profile layout locally
+    updateBrowserLayouts((prev) => ({
+      ...prev,
+      [deviceProfile]: {
+        ...prev[deviceProfile],
+        [activePanel.id]: [
+          ...activeDeviceLayout,
+          {
+            i: instanceId,
+            x: placedSlot.x,
+            y: placedSlot.y,
+            w: placedSlot.w,
+            h: placedSlot.h,
+            minW: deviceSpec.minW,
+            minH: deviceSpec.minH,
+          },
+        ],
+      },
+    }));
+
+    // 2. Sync ONLY the panel's widget roster (not this browser's device layout) to server
     setWorkspaces((prev) => {
       const next: WorkspacesState = {
         ...prev,
         panels: prev.panels.map((panel) => {
           if (panel.id !== activePanel.id) return panel;
           const nextWidgets = [...getPanelWidgets(panel), newRef];
-          const nextLayouts: ResponsiveLayouts = { lg: [], md: [], sm: [], xs: [] };
-          (['lg', 'md', 'sm', 'xs'] as const).forEach((bp) => {
-            const existing = [...(panel.layouts[bp] ?? [])];
-            const wPref = Math.min(GRID_COLS[bp], bp === 'lg' ? 12 : GRID_COLS[bp]);
-            const hPref = Math.min(9, Math.max(4, Math.floor(maxRowsRef.current / 2)));
-            const slot = findFreeGridSlot(existing, GRID_COLS[bp], maxRowsRef.current, wPref, hPref) ?? {
-              x: 0,
-              y: 0,
-              w: Math.min(5, GRID_COLS[bp]),
-              h: 4,
-            };
-            existing.push({
-              i: instanceId,
-              x: slot.x,
-              y: slot.y,
-              w: slot.w,
-              h: slot.h,
-              minW: Math.min(5, GRID_COLS[bp]),
-              minH: 4,
-            });
-            nextLayouts[bp] = existing;
-          });
           return {
             ...panel,
             widgets: nextWidgets,
             pluginIds: nextWidgets.map((w) => w.instanceId),
-            layouts: nextLayouts,
           };
         }),
       };
@@ -721,11 +1020,26 @@ export default function App() {
 
     await hydratePanelInstances([newRef]);
     const pName = plugins.find((p) => p.manifest.id === pluginId)?.manifest.name ?? pluginId;
-    pushToast(`已添加独立卡片「${pName}」`, '点击卡片右上角齿轮可单独配置此卡片参数');
+    pushToast(`已添加独立卡片「${pName}」`, '卡片列表已同步全设备，当前排版仅保存于本机浏览器');
   };
 
   const handleRemoveWidgetInstance = async (instanceId: string) => {
     if (!activePanel) return;
+
+    // Remove from local layouts across all 3 profiles for this panel
+    updateBrowserLayouts((prev) => {
+      const next: BrowserLayoutsStore = {
+        desktop: { ...prev.desktop },
+        tablet: { ...prev.tablet },
+        mobile: { ...prev.mobile },
+      };
+      (['desktop', 'tablet', 'mobile'] as const).forEach((prof) => {
+        if (next[prof][activePanel.id]) {
+          next[prof][activePanel.id] = next[prof][activePanel.id].filter((it) => it.i !== instanceId);
+        }
+      });
+      return next;
+    });
 
     let stillUsedElsewhere = false;
     setWorkspaces((prev) => {
@@ -739,17 +1053,16 @@ export default function App() {
             return panel;
           }
           const nextWidgets = getPanelWidgets(panel).filter((w) => w.instanceId !== instanceId);
-          const nextLayouts: ResponsiveLayouts = {
-            lg: (panel.layouts.lg ?? []).filter((it) => it.i !== instanceId),
-            md: (panel.layouts.md ?? []).filter((it) => it.i !== instanceId),
-            sm: (panel.layouts.sm ?? []).filter((it) => it.i !== instanceId),
-            xs: (panel.layouts.xs ?? []).filter((it) => it.i !== instanceId),
-          };
           return {
             ...panel,
             widgets: nextWidgets,
             pluginIds: nextWidgets.map((w) => w.instanceId),
-            layouts: nextLayouts,
+            layouts: {
+              lg: (panel.layouts.lg ?? []).filter((it) => it.i !== instanceId),
+              md: (panel.layouts.md ?? []).filter((it) => it.i !== instanceId),
+              sm: (panel.layouts.sm ?? []).filter((it) => it.i !== instanceId),
+              xs: (panel.layouts.xs ?? []).filter((it) => it.i !== instanceId),
+            },
           };
         }),
       };
@@ -819,8 +1132,9 @@ export default function App() {
     await api.resetWorkspaces();
     const fresh = buildDefaultWorkspaces(plugins, maxRows);
     setWorkspaces(fresh);
+    updateBrowserLayouts(() => emptyBrowserLayoutsStore());
     setMenuOpen(false);
-    pushToast('已恢复默认预设面板与全屏排版');
+    pushToast('已恢复默认预设面板与本机排版');
   };
 
   const handleSaveSettings = async (next: GlobalSettings) => {
@@ -897,6 +1211,33 @@ export default function App() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() => {
+                  setLayoutLocked((locked) => {
+                    const nextLocked = !locked;
+                    if (nextLocked) {
+                      setIsEditingLayout(false);
+                      setIsInteracting(false);
+                    }
+                    return nextLocked;
+                  });
+                }}
+                title={layoutLocked ? '布局已锁定（点击解锁拖动与缩放）' : '布局已解锁（可拖动与调整大小，点击锁定）'}
+                aria-label={layoutLocked ? '解锁布局' : '锁定布局'}
+                className={`flex h-7.5 w-7.5 items-center justify-center rounded-full cursor-pointer transition-colors ${
+                  layoutLocked
+                    ? 'glass-subtle hover:bg-[var(--surface-hover)]'
+                    : 'bg-[#007AFF] text-white shadow-xs'
+                }`}
+              >
+                {layoutLocked ? (
+                  <Lock className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
+                ) : (
+                  <Unlock className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void toggleQuickTheme()}
                 title={isDarkActive ? '切换到白色模式' : '切换到暗黑模式'}
                 className="flex h-7.5 w-7.5 items-center justify-center rounded-full glass-subtle hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
@@ -939,8 +1280,27 @@ export default function App() {
             {menuOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="glass-panel-elevated absolute right-0 top-10 z-50 w-56 rounded-2xl p-2 space-y-1 text-xs"
+                className="glass-panel-elevated absolute right-0 top-10 z-50 w-60 rounded-2xl p-2 space-y-1 text-xs"
               >
+                <div
+                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-[10.5px]"
+                  style={{ background: 'var(--surface-hairline)', color: 'var(--text-secondary)' }}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    {deviceProfile === 'desktop' ? (
+                      <Monitor className="w-3 h-3 text-[#007AFF]" />
+                    ) : deviceProfile === 'tablet' ? (
+                      <Tablet className="w-3 h-3 text-[#AF52DE]" />
+                    ) : (
+                      <Smartphone className="w-3 h-3 text-[#34C759]" />
+                    )}
+                    {deviceSpec.label}布局 ({cols}列)
+                  </span>
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                    仅本机保存
+                  </span>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -956,7 +1316,11 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setIsEditingLayout((v) => !v);
+                    setIsEditingLayout((v) => {
+                      const next = !v;
+                      if (next && layoutLocked) setLayoutLocked(false);
+                      return next;
+                    });
                     setMenuOpen(false);
                   }}
                   className="w-full flex items-center gap-2 rounded-xl px-3 py-2 hover:bg-[var(--surface-hover)] cursor-pointer"
@@ -968,13 +1332,20 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setLayoutLocked((v) => !v);
+                    setLayoutLocked((locked) => {
+                      const nextLocked = !locked;
+                      if (nextLocked) {
+                        setIsEditingLayout(false);
+                        setIsInteracting(false);
+                      }
+                      return nextLocked;
+                    });
                     setMenuOpen(false);
                   }}
                   className="w-full flex items-center gap-2 rounded-xl px-3 py-2 hover:bg-[var(--surface-hover)] cursor-pointer"
                 >
                   {layoutLocked ? <Lock className="w-3.5 h-3.5 text-[#FF9500]" /> : <Unlock className="w-3.5 h-3.5" />}
-                  {layoutLocked ? '解锁卡片拖拽' : '锁定卡片位置'}
+                  {layoutLocked ? '解锁卡片拖动' : '锁定卡片位置'}
                 </button>
 
                 <div className="my-1" style={{ borderTop: '1px solid var(--surface-hairline)' }} />
@@ -1021,6 +1392,15 @@ export default function App() {
 
                 <button
                   type="button"
+                  onClick={handleResetCurrentDeviceLayout}
+                  className="w-full flex items-center gap-2 rounded-xl px-3 py-2 hover:bg-[var(--surface-hover)] cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-[#007AFF]" />
+                  重置本机{deviceSpec.label}排版
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void handleResetAllWorkspaces()}
                   className="w-full flex items-center gap-2 rounded-xl px-3 py-2 hover:bg-[var(--surface-hover)] cursor-pointer"
                 >
@@ -1047,14 +1427,19 @@ export default function App() {
         </div>
       </header>
 
-      {/* Static Non-Scrolling Full-Screen 1:1 Square Grid Canvas */}
+      {/* Adaptive Canvas: Desktop static 1:1 full-screen grid | Tablet & Mobile smooth vertical-scroll grid */}
       <main
-        className={`relative flex-1 min-h-0 w-full overflow-hidden ${isEditingLayout ? 'layout-editing' : ''} ${
-          isInteracting ? 'layout-interacting' : ''
-        }`}
+        className={`relative flex-1 min-h-0 w-full overflow-hidden ${layoutLocked ? 'layout-locked' : ''} ${
+          isEditingLayout ? 'layout-editing' : ''
+        } ${isInteracting ? 'layout-interacting' : ''}`}
       >
-        <div ref={canvasRef} className="relative h-full w-full overflow-hidden">
-          <SquareGridBackdrop cols={cols} rows={maxRows} cellSize={squareCellSize} />
+        <div
+          ref={canvasRef}
+          className={`relative h-full w-full ${
+            deviceSpec.staticViewport ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden glass-scroll'
+          }`}
+        >
+          <SquareGridBackdrop cols={cols} rows={backdropRows} cellSize={squareCellSize} />
 
           {activePanel && activeWidgets.length === 0 ? (
             <div className="relative z-10 h-full flex flex-col items-center justify-center gap-3">
@@ -1068,15 +1453,14 @@ export default function App() {
             </div>
           ) : (
             activePanel && (
-              <Responsive
-                key={activePanel.id}
-                className="layout relative z-10 h-full"
+              <GridLayout
+                key={`${activePanel.id}__${deviceProfile}`}
+                className={`layout relative z-10 ${deviceSpec.staticViewport ? 'h-full' : ''}`}
                 width={canvasSize.w}
-                layouts={clampedActiveLayouts}
-                breakpoints={GRID_BREAKPOINTS}
-                cols={GRID_COLS}
+                layout={activeDeviceLayout}
+                cols={cols}
                 rowHeight={squareCellSize}
-                maxRows={maxRows}
+                maxRows={deviceSpec.staticViewport ? maxRows : undefined}
                 margin={GRID_MARGIN}
                 containerPadding={GRID_PADDING}
                 compactType={null}
@@ -1087,10 +1471,15 @@ export default function App() {
                 isDraggable={!layoutLocked}
                 isResizable={!layoutLocked}
                 onDragStart={() => setIsInteracting(true)}
-                onDragStop={() => setIsInteracting(false)}
+                onDragStop={(nextLayout) => {
+                  setIsInteracting(false);
+                  commitActiveDeviceLayout(nextLayout);
+                }}
                 onResizeStart={() => setIsInteracting(true)}
-                onResizeStop={() => setIsInteracting(false)}
-                onLayoutChange={handleLayoutChange}
+                onResizeStop={(nextLayout) => {
+                  setIsInteracting(false);
+                  commitActiveDeviceLayout(nextLayout);
+                }}
               >
                 {activeWidgets.map((wRef) => {
                   const inst = instancesMap[wRef.instanceId];
@@ -1135,7 +1524,7 @@ export default function App() {
                     </div>
                   );
                 })}
-              </Responsive>
+              </GridLayout>
             )
           )}
         </div>
@@ -1179,15 +1568,25 @@ export default function App() {
 
       <PluginConfigModal
         instance={configInstance}
+        screepsServers={settings.screeps?.servers ?? []}
+        onOpenScreepsGlobalSettings={() => {
+          setSettingsInitialTab('screeps');
+          setSettingsOpen(true);
+        }}
+        onAction={handleInstanceAction}
         onClose={() => setConfigInstanceId(null)}
         onSave={handleSaveInstanceConfig}
-        onDuplicate={(pid) => void handleAddWidgetInstance(pid)}
+        onDuplicate={(pid, srcId) => void handleAddWidgetInstance(pid, srcId)}
         onRemove={(instId) => void handleRemoveWidgetInstance(instId)}
       />
 
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        initialTab={settingsInitialTab}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialTab('appearance');
+        }}
         settings={settings}
         onSave={handleSaveSettings}
         onToast={(title, body) => pushToast(title, body)}

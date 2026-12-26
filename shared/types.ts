@@ -57,11 +57,28 @@ export interface AppearanceConfig {
   compactMobile: boolean;
 }
 
+export interface ScreepsServerPreset {
+  id: string;
+  name: string;
+  serverType: 'mmo' | 'private';
+  serverUrl: string;
+  shard: string;
+  authToken: string;
+  accountEmail: string;
+  accountPassword: string;
+  defaultPlayer?: string;
+}
+
+export interface ScreepsGlobalConfig {
+  servers: ScreepsServerPreset[];
+}
+
 export interface GlobalSettings {
   napcat: NapCatConfig;
   email: EmailConfig;
   notifications: SystemNotificationConfig;
   appearance: AppearanceConfig;
+  screeps: ScreepsGlobalConfig;
   apiBaseUrl?: string;
 }
 
@@ -70,7 +87,7 @@ export type PluginCategory = 'system' | 'monitor' | 'info' | 'game' | 'custom';
 export interface PluginConfigField {
   key: string;
   label: string;
-  type: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea' | 'json';
+  type: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'textarea' | 'json' | 'screepsServer';
   description?: string;
   placeholder?: string;
   options?: { label: string; value: string }[];

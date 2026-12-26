@@ -251,5 +251,14 @@ apiRouter.get('/settings', (_req, res) => {
 
 apiRouter.put('/settings', (req, res) => {
   const updated = saveGlobalSettings(req.body ?? {});
+  // Refresh all Screeps plugin instances whenever global Screeps server presets are updated
+  if (req.body && typeof req.body === 'object' && 'screeps' in req.body) {
+    void Promise.allSettled([
+      pluginEngine.refreshPluginInstances('screeps-resources'),
+      pluginEngine.refreshPluginInstances('screeps-progress'),
+      pluginEngine.refreshPluginInstances('screeps-combat'),
+      pluginEngine.refreshPluginInstances('screeps-resource-trend'),
+    ]);
+  }
   res.json({ ok: true, settings: updated });
 });

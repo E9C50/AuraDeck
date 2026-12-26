@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Bot, CheckCircle2, Mail, Palette, Send, Settings, Smartphone, X } from 'lucide-react';
-import type { GlobalSettings, NotificationChannel } from '@shared/types';
+import { Bell, Bot, CheckCircle2, Mail, Palette, Plus, Send, Server, Settings, Smartphone, Trash2, X } from 'lucide-react';
+import type { GlobalSettings, NotificationChannel, ScreepsServerPreset } from '@shared/types';
 import { api, requestSystemNotificationPermission } from '../services/api';
 import { ActionButton, SegmentedControl, StatusPill } from '../sdk/ui';
 
-type SettingsTab = 'appearance' | 'napcat' | 'notifications';
+export type SettingsTab = 'appearance' | 'screeps' | 'napcat' | 'notifications';
 
 export const SettingsModal: React.FC<{
   open: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   settings: GlobalSettings;
   onSave: (next: GlobalSettings) => Promise<void>;
   onToast: (title: string, body?: string) => void;
-}> = ({ open, onClose, settings, onSave, onToast }) => {
-  const [tab, setTab] = useState<SettingsTab>('appearance');
+}> = ({ open, initialTab = 'appearance', onClose, settings, onSave, onToast }) => {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [draft, setDraft] = useState<GlobalSettings>(settings);
   const [napcatTestResult, setNapcatTestResult] = useState<string>('');
   const [lanUrls, setLanUrls] = useState<string[]>([]);
@@ -22,13 +23,54 @@ export const SettingsModal: React.FC<{
 
   useEffect(() => {
     if (open) {
-      setDraft(structuredClone(settings));
+      setTab(initialTab);
+      const cloned = structuredClone(settings);
+      if (!cloned.screeps) cloned.screeps = { servers: [] };
+      setDraft(cloned);
       setNapcatTestResult('');
       void api.getHealth().then((h) => setLanUrls(h.lanUrls ?? [])).catch(() => {});
     }
-  }, [open, settings]);
+  }, [open, settings, initialTab]);
 
   if (!open) return null;
+
+  const screepsServers = draft.screeps?.servers ?? [];
+
+  const addScreepsServer = () => {
+    const next: ScreepsServerPreset = {
+      id: `screeps-${Date.now().toString(36)}`,
+      name: screepsServers.length === 0 ? '官服 MMO' : `私服 #${screepsServers.length}`,
+      serverType: screepsServers.length === 0 ? 'mmo' : 'private',
+      serverUrl: screepsServers.length === 0 ? 'https://screeps.com' : 'http://127.0.0.1:21025',
+      shard: screepsServers.length === 0 ? '' : 'shard0',
+      authToken: '',
+      accountEmail: '',
+      accountPassword: '',
+      defaultPlayer: '',
+    };
+    setDraft({
+      ...draft,
+      screeps: { servers: [...screepsServers, next] },
+    });
+  };
+
+  const updateScreepsServer = (id: string, patch: Partial<ScreepsServerPreset>) => {
+    setDraft({
+      ...draft,
+      screeps: {
+        servers: screepsServers.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      },
+    });
+  };
+
+  const removeScreepsServer = (id: string) => {
+    setDraft({
+      ...draft,
+      screeps: {
+        servers: screepsServers.filter((s) => s.id !== id),
+      },
+    });
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -115,9 +157,10 @@ export const SettingsModal: React.FC<{
             value={tab}
             onChange={setTab}
             options={[
-              { key: 'appearance', label: '外观与移动打包' },
-              { key: 'napcat', label: 'NapCat QQ 机器人' },
-              { key: 'notifications', label: '多渠道通知 & 邮件' },
+              { key: 'appearance', label: '外观与移动' },
+              { key: 'screeps', label: 'Screeps 全局' },
+              { key: 'napcat', label: 'NapCat QQ' },
+              { key: 'notifications', label: '通知 & 邮件' },
             ]}
           />
         </div>
@@ -217,6 +260,173 @@ export const SettingsModal: React.FC<{
                 />
               </div>
             </>
+          )}
+
+          {tab === 'screeps' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 rounded-2xl p-3 glass-subtle">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Server className="w-4 h-4 text-[#30B0C7] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold">Screeps 全局服务器预设池</div>
+                    <div className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                      在此统一配置多个官服/私服账号与 Token，所有 Screeps 卡片（资源/走势/GCL/战况）可直接下拉选用
+                    </div>
+                  </div>
+                </div>
+                <ActionButton variant="primary" size="xs" onClick={addScreepsServer}>
+                  <Plus className="w-3 h-3" />
+                  新增服务器
+                </ActionButton>
+              </div>
+
+              {screepsServers.length === 0 ? (
+                <div
+                  className="rounded-2xl p-6 text-center glass-subtle text-xs space-y-2"
+                  style={{ color: 'var(--text-tertiary)' }}
+                >
+                  <div>尚未配置全局 Screeps 服务器</div>
+                  <ActionButton variant="primary" size="sm" onClick={addScreepsServer}>
+                    <Plus className="w-3.5 h-3.5" />
+                    添加第一个服务器
+                  </ActionButton>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {screepsServers.map((srv, idx) => (
+                    <div key={srv.id} className="rounded-2xl p-3.5 glass-subtle space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold truncate">
+                            #{idx + 1} {srv.name || '未命名服务器'}
+                          </span>
+                          <StatusPill
+                            label={srv.serverType === 'private' ? '私服' : '官服全Shard'}
+                            tone={srv.serverType === 'private' ? 'warning' : 'live'}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          title="删除此服务器预设"
+                          onClick={() => removeScreepsServer(srv.id)}
+                          className="p-1 rounded-full hover:text-[#FF3B30] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            服务器名称
+                          </label>
+                          <input
+                            value={srv.name}
+                            onChange={(e) => updateScreepsServer(srv.id, { name: e.target.value })}
+                            placeholder="如 官服 MMO / 本地私服"
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            服务器类型
+                          </label>
+                          <select
+                            value={srv.serverType}
+                            onChange={(e) =>
+                              updateScreepsServer(srv.id, {
+                                serverType: e.target.value === 'private' ? 'private' : 'mmo',
+                                serverUrl:
+                                  e.target.value === 'mmo' && !srv.serverUrl
+                                    ? 'https://screeps.com'
+                                    : srv.serverUrl,
+                              })
+                            }
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          >
+                            <option value="mmo">官服 (MMO · 自动全 Shard)</option>
+                            <option value="private">私服 (Private Server)</option>
+                          </select>
+                        </div>
+
+                        <div className="col-span-2 space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            服务器地址
+                          </label>
+                          <input
+                            value={srv.serverUrl}
+                            onChange={(e) => updateScreepsServer(srv.id, { serverUrl: e.target.value })}
+                            placeholder="官服 https://screeps.com 或 私服 http://ip:21025"
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            默认监控玩家名 (可选)
+                          </label>
+                          <input
+                            value={srv.defaultPlayer ?? ''}
+                            onChange={(e) => updateScreepsServer(srv.id, { defaultPlayer: e.target.value })}
+                            placeholder="如 E9C50"
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            Shard {srv.serverType === 'mmo' ? '(官服自动全服)' : '(私服必填)'}
+                          </label>
+                          <input
+                            value={srv.shard}
+                            onChange={(e) => updateScreepsServer(srv.id, { shard: e.target.value })}
+                            placeholder={srv.serverType === 'mmo' ? '留空自动全 Shard' : 'shard0'}
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+
+                        <div className="col-span-2 space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            Auth Token (优先使用)
+                          </label>
+                          <input
+                            type="password"
+                            value={srv.authToken}
+                            onChange={(e) => updateScreepsServer(srv.id, { authToken: e.target.value })}
+                            placeholder="填 Token，或在下方填账号密码"
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            账号 / 邮箱 (无 Token 时)
+                          </label>
+                          <input
+                            value={srv.accountEmail}
+                            onChange={(e) => updateScreepsServer(srv.id, { accountEmail: e.target.value })}
+                            placeholder="email@example.com"
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label className="text-[10.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            账号密码
+                          </label>
+                          <input
+                            type="password"
+                            value={srv.accountPassword}
+                            onChange={(e) => updateScreepsServer(srv.id, { accountPassword: e.target.value })}
+                            placeholder="密码"
+                            className="w-full rounded-xl px-2.5 py-1.5 text-xs glass-subtle outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {tab === 'napcat' && (

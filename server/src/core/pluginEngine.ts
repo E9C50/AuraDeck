@@ -303,6 +303,18 @@ class PluginEngine {
     return this.refreshInstance(pluginId, inst);
   }
 
+  /** Refresh base instance and all configured multi-instances of a given pluginId */
+  async refreshPluginInstances(targetPluginId: string): Promise<void> {
+    if (!this.plugins.has(targetPluginId)) return;
+    const ids = new Set<string>([targetPluginId]);
+    for (const instId of listConfiguredInstanceIds()) {
+      if (this.resolvePluginId(instId) === targetPluginId) {
+        ids.add(instId);
+      }
+    }
+    await Promise.allSettled(Array.from(ids).map((instId) => this.refreshInstance(targetPluginId, instId)));
+  }
+
   async runAction(
     pluginId: string,
     action: string,

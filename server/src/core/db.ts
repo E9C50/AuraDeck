@@ -58,7 +58,47 @@ db.exec(`
     metadata TEXT,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS screeps_resource_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_url TEXT NOT NULL,
+    player TEXT NOT NULL,
+    shard TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    room_count INTEGER NOT NULL DEFAULT 0,
+    storage_used INTEGER NOT NULL DEFAULT 0,
+    storage_capacity INTEGER NOT NULL DEFAULT 0,
+    total_resources INTEGER NOT NULL DEFAULT 0,
+    totals_json TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_screeps_hist_lookup
+    ON screeps_resource_history (server_url, player, ts DESC);
+
+  CREATE TABLE IF NOT EXISTS screeps_telemetry_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_url TEXT NOT NULL,
+    player TEXT NOT NULL,
+    shard TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    cpu_used REAL,
+    cpu_limit REAL,
+    bucket INTEGER,
+    credits REAL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_screeps_tel_lookup
+    ON screeps_telemetry_history (server_url, player, ts DESC);
 `);
+
+// Safe incremental migrations for existing databases
+for (const colDef of ['gcl_points REAL', 'gpl_points REAL']) {
+  try {
+    db.exec(`ALTER TABLE screeps_telemetry_history ADD COLUMN ${colDef}`);
+  } catch {
+    // column already exists
+  }
+}
 
 export const DEFAULT_SETTINGS: GlobalSettings = {
   napcat: {
@@ -89,20 +129,63 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
     blurIntensity: 'normal',
     compactMobile: false,
   },
+  screeps: {
+    servers: [],
+  },
 };
+
+function seedInitialScreepsPresetsFromExisting(): GlobalSettings['screeps'] {
+  try {
+    const resCfg = getPluginConfigRecord('screeps-resources')?.config ?? {};
+    const progCfg = getPluginConfigRecord('screeps-progress')?.config ?? {};
+    const token = String(resCfg.authToken || progCfg.authToken || '').trim();
+    const email = String(resCfg.accountEmail || progCfg.accountEmail || '').trim();
+    const password = String(resCfg.accountPassword || progCfg.accountPassword || '');
+    const serverUrl = String(resCfg.serverUrl || progCfg.serverUrl || 'https://screeps.com').trim();
+    const serverName = String(resCfg.serverName || progCfg.serverName || '官服 MMO').trim();
+    const serverType = resCfg.serverType === 'private' ? 'private' : 'mmo';
+    const defaultPlayer = String(resCfg.resourcePlayer || progCfg.myUsername || '').trim();
+    return {
+      servers: [
+        {
+          id: 'screeps-mmo-default',
+          name: serverName || '官服 MMO',
+          serverType,
+          serverUrl: serverUrl || 'https://screeps.com',
+          shard: serverType === 'private' ? String(resCfg.shard || 'shard0') : '',
+          authToken: token,
+          accountEmail: email,
+          accountPassword: password,
+          defaultPlayer,
+        },
+      ],
+    };
+  } catch {
+    return { servers: [] };
+  }
+}
 
 export function getGlobalSettings(): GlobalSettings {
   const row = db
     .prepare('SELECT value FROM system_settings WHERE key = ?')
     .get('global') as { value: string } | undefined;
-  if (!row) return structuredClone(DEFAULT_SETTINGS);
+  if (!row) {
+    return {
+      ...structuredClone(DEFAULT_SETTINGS),
+      screeps: seedInitialScreepsPresetsFromExisting(),
+    };
+  }
   try {
     const parsed = JSON.parse(row.value) as Partial<GlobalSettings>;
+    const screeps = parsed.screeps
+      ? { servers: Array.isArray(parsed.screeps.servers) ? parsed.screeps.servers : [] }
+      : seedInitialScreepsPresetsFromExisting();
     return {
       napcat: { ...DEFAULT_SETTINGS.napcat, ...(parsed.napcat ?? {}) },
       email: { ...DEFAULT_SETTINGS.email, ...(parsed.email ?? {}) },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...(parsed.notifications ?? {}) },
       appearance: { ...DEFAULT_SETTINGS.appearance, ...(parsed.appearance ?? {}) },
+      screeps,
       apiBaseUrl: parsed.apiBaseUrl,
     };
   } catch {
@@ -117,6 +200,9 @@ export function saveGlobalSettings(next: Partial<GlobalSettings>): GlobalSetting
     email: { ...current.email, ...(next.email ?? {}) },
     notifications: { ...current.notifications, ...(next.notifications ?? {}) },
     appearance: { ...current.appearance, ...(next.appearance ?? {}) },
+    screeps: next.screeps
+      ? { servers: Array.isArray(next.screeps.servers) ? next.screeps.servers : current.screeps.servers }
+      : current.screeps,
     apiBaseUrl: next.apiBaseUrl ?? current.apiBaseUrl,
   };
   db.prepare(
@@ -296,4 +382,322 @@ export function markNotificationsRead(ids?: string[]): void {
 
 export function clearNotifications(): void {
   db.prepare('DELETE FROM notifications').run();
+}
+
+export interface ScreepsShardSnapshotInput {
+  shard: string;
+  roomCount: number;
+  storageUsed: number;
+  storageCapacity: number;
+  totalResources: number;
+  totals: Record<string, number>;
+}
+
+export interface ScreepsShardHistoryRow {
+  serverUrl: string;
+  player: string;
+  shard: string;
+  ts: number;
+  roomCount: number;
+  storageUsed: number;
+  storageCapacity: number;
+  totalResources: number;
+  totals: Record<string, number>;
+}
+
+export function recordScreepsResourceSnapshot(
+  serverUrl: string,
+  player: string,
+  ts: number,
+  shards: ScreepsShardSnapshotInput[]
+): void {
+  if (!serverUrl || !player || shards.length === 0) return;
+  const normUrl = serverUrl.trim().replace(/\/+$/, '');
+  const normPlayer = player.trim();
+
+  // Dedupe rapid manual refreshes within 60s by replacing that batch, while preserving every 10-min sync point
+  const latest = db
+    .prepare(
+      `SELECT MAX(ts) AS max_ts FROM screeps_resource_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?)`
+    )
+    .get(normUrl, normPlayer) as { max_ts: number | null } | undefined;
+
+  if (latest?.max_ts && ts - latest.max_ts < 60_000) {
+    db.prepare(
+      `DELETE FROM screeps_resource_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?) AND ts = ?`
+    ).run(normUrl, normPlayer, latest.max_ts);
+  }
+
+  const insertStmt = db.prepare(
+    `INSERT INTO screeps_resource_history
+       (server_url, player, shard, ts, room_count, storage_used, storage_capacity, total_resources, totals_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const s of shards) {
+    insertStmt.run(
+      normUrl,
+      normPlayer,
+      s.shard || 'shard0',
+      ts,
+      s.roomCount,
+      Math.round(s.storageUsed),
+      Math.round(s.storageCapacity),
+      Math.round(s.totalResources),
+      JSON.stringify(s.totals)
+    );
+  }
+
+  // Keep 30 days of 10-minute history
+  const cutoff = ts - 30 * 86_400_000;
+  db.prepare('DELETE FROM screeps_resource_history WHERE ts < ?').run(cutoff);
+}
+
+export function queryScreepsResourceHistory(
+  serverUrl: string,
+  player: string,
+  sinceTs: number
+): ScreepsShardHistoryRow[] {
+  const normUrl = serverUrl.trim().replace(/\/+$/, '');
+  const normPlayer = player.trim();
+  const rows = db
+    .prepare(
+      `SELECT server_url, player, shard, ts, room_count, storage_used, storage_capacity, total_resources, totals_json
+       FROM screeps_resource_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?) AND ts >= ?
+       ORDER BY ts ASC, shard ASC`
+    )
+    .all(normUrl, normPlayer, sinceTs) as Array<{
+    server_url: string;
+    player: string;
+    shard: string;
+    ts: number;
+    room_count: number;
+    storage_used: number;
+    storage_capacity: number;
+    total_resources: number;
+    totals_json: string;
+  }>;
+
+  return rows.map((r) => {
+    let totals: Record<string, number> = {};
+    try {
+      totals = JSON.parse(r.totals_json) as Record<string, number>;
+    } catch {
+      totals = {};
+    }
+    return {
+      serverUrl: r.server_url,
+      player: r.player,
+      shard: r.shard,
+      ts: r.ts,
+      roomCount: r.room_count,
+      storageUsed: r.storage_used,
+      storageCapacity: r.storage_capacity,
+      totalResources: r.total_resources,
+      totals,
+    };
+  });
+}
+
+export function listScreepsHistoryTargets(): Array<{
+  serverUrl: string;
+  player: string;
+  latestTs: number;
+  pointCount: number;
+}> {
+  const rows = db
+    .prepare(
+      `SELECT server_url, player, MAX(ts) AS latest_ts, COUNT(DISTINCT ts) AS point_count
+       FROM screeps_resource_history
+       GROUP BY server_url, LOWER(player)
+       ORDER BY latest_ts DESC`
+    )
+    .all() as Array<{
+    server_url: string;
+    player: string;
+    latest_ts: number;
+    point_count: number;
+  }>;
+
+  return rows.map((r) => ({
+    serverUrl: r.server_url,
+    player: r.player,
+    latestTs: r.latest_ts,
+    pointCount: r.point_count,
+  }));
+}
+
+export interface ScreepsTelemetryInput {
+  shard: string;
+  cpuUsed: number | null;
+  cpuLimit: number | null;
+  bucket: number | null;
+  credits: number | null;
+  gclPoints?: number | null;
+  gplPoints?: number | null;
+}
+
+export interface ScreepsTelemetryRow {
+  serverUrl: string;
+  player: string;
+  shard: string;
+  ts: number;
+  cpuUsed: number | null;
+  cpuLimit: number | null;
+  bucket: number | null;
+  credits: number | null;
+  gclPoints: number | null;
+  gplPoints: number | null;
+}
+
+export function recordScreepsTelemetrySnapshot(
+  serverUrl: string,
+  player: string,
+  ts: number,
+  entries: ScreepsTelemetryInput[]
+): void {
+  if (!serverUrl || !player || entries.length === 0) return;
+  const normUrl = serverUrl.trim().replace(/\/+$/, '');
+  const normPlayer = player.trim();
+
+  // Dedupe bursts within 45s so manual clicks update latest batch cleanly
+  const latest = db
+    .prepare(
+      `SELECT MAX(ts) AS max_ts FROM screeps_telemetry_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?)`
+    )
+    .get(normUrl, normPlayer) as { max_ts: number | null } | undefined;
+
+  if (latest?.max_ts && ts - latest.max_ts < 45_000) {
+    db.prepare(
+      `DELETE FROM screeps_telemetry_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?) AND ts = ?`
+    ).run(normUrl, normPlayer, latest.max_ts);
+  }
+
+  const stmt = db.prepare(
+    `INSERT INTO screeps_telemetry_history
+       (server_url, player, shard, ts, cpu_used, cpu_limit, bucket, credits, gcl_points, gpl_points)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const e of entries) {
+    stmt.run(
+      normUrl,
+      normPlayer,
+      e.shard || 'shard0',
+      ts,
+      e.cpuUsed !== null && Number.isFinite(e.cpuUsed) ? Math.round(e.cpuUsed * 100) / 100 : null,
+      e.cpuLimit !== null && Number.isFinite(e.cpuLimit) ? Math.round(e.cpuLimit * 100) / 100 : null,
+      e.bucket !== null && Number.isFinite(e.bucket) ? Math.round(e.bucket) : null,
+      e.credits !== null && Number.isFinite(e.credits) ? Math.round(e.credits * 100) / 100 : null,
+      e.gclPoints !== undefined && e.gclPoints !== null && Number.isFinite(e.gclPoints) ? Math.round(e.gclPoints) : null,
+      e.gplPoints !== undefined && e.gplPoints !== null && Number.isFinite(e.gplPoints) ? Math.round(e.gplPoints) : null
+    );
+  }
+
+  const cutoff = ts - 30 * 86_400_000;
+  db.prepare('DELETE FROM screeps_telemetry_history WHERE ts < ?').run(cutoff);
+}
+
+export function backfillTelemetryGclGpl(
+  serverUrl: string,
+  player: string,
+  samples: Array<{ ts: number; gcl?: number; gpl?: number }>
+): void {
+  if (!serverUrl || !player || samples.length === 0) return;
+  const normUrl = serverUrl.trim().replace(/\/+$/, '');
+  const normPlayer = player.trim();
+  const updateStmt = db.prepare(
+    `UPDATE screeps_telemetry_history
+     SET gcl_points = COALESCE(gcl_points, ?),
+         gpl_points = COALESCE(gpl_points, ?)
+     WHERE server_url = ? AND LOWER(player) = LOWER(?) AND ts BETWEEN ? AND ?`
+  );
+  for (const s of samples) {
+    updateStmt.run(
+      s.gcl !== undefined && Number.isFinite(s.gcl) ? Math.round(s.gcl) : null,
+      s.gpl !== undefined && Number.isFinite(s.gpl) ? Math.round(s.gpl) : null,
+      normUrl,
+      normPlayer,
+      s.ts - 65_000,
+      s.ts + 65_000
+    );
+  }
+}
+
+export function queryScreepsTelemetryHistory(
+  serverUrl: string,
+  player: string,
+  sinceTs: number
+): ScreepsTelemetryRow[] {
+  const normUrl = serverUrl.trim().replace(/\/+$/, '');
+  const normPlayer = player.trim();
+  const rows = db
+    .prepare(
+      `SELECT server_url, player, shard, ts, cpu_used, cpu_limit, bucket, credits, gcl_points, gpl_points
+       FROM screeps_telemetry_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?) AND ts >= ?
+       ORDER BY ts ASC, shard ASC`
+    )
+    .all(normUrl, normPlayer, sinceTs) as Array<{
+    server_url: string;
+    player: string;
+    shard: string;
+    ts: number;
+    cpu_used: number | null;
+    cpu_limit: number | null;
+    bucket: number | null;
+    credits: number | null;
+    gcl_points: number | null;
+    gpl_points: number | null;
+  }>;
+
+  return rows.map((r) => ({
+    serverUrl: r.server_url,
+    player: r.player,
+    shard: r.shard,
+    ts: r.ts,
+    cpuUsed: r.cpu_used,
+    cpuLimit: r.cpu_limit,
+    bucket: r.bucket,
+    credits: r.credits,
+    gclPoints: r.gcl_points,
+    gplPoints: r.gpl_points,
+  }));
+}
+
+export function queryScreeps1hCpuAverages(
+  serverUrl: string,
+  player: string
+): Record<string, { avgCpu: number; samples: number }> {
+  const normUrl = serverUrl.trim().replace(/\/+$/, '');
+  const normPlayer = player.trim();
+  const sinceTs = Date.now() - 3600_000;
+  const rows = db
+    .prepare(
+      `SELECT shard, AVG(cpu_used) AS avg_cpu, COUNT(cpu_used) AS samples
+       FROM screeps_telemetry_history
+       WHERE server_url = ? AND LOWER(player) = LOWER(?) AND ts >= ? AND cpu_used IS NOT NULL
+       GROUP BY shard`
+    )
+    .all(normUrl, normPlayer, sinceTs) as Array<{
+    shard: string;
+    avg_cpu: number | null;
+    samples: number;
+  }>;
+
+  const out: Record<string, { avgCpu: number; samples: number }> = {};
+  for (const r of rows) {
+    if (r.avg_cpu !== null) {
+      out[r.shard] = {
+        avgCpu: Math.round(r.avg_cpu * 100) / 100,
+        samples: r.samples,
+      };
+    }
+  }
+  return out;
 }

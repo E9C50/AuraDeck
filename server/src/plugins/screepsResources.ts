@@ -1,8 +1,14 @@
-import type { ServerPluginDefinition } from '../core/pluginEngine.js';
+import {
+  recordScreepsResourceSnapshot,
+  recordScreepsTelemetrySnapshot,
+  type ScreepsShardSnapshotInput,
+} from '../core/db.js';
+import { pluginEngine, type ServerPluginDefinition } from '../core/pluginEngine.js';
 import {
   buildSingleServerConfigSchema,
   collectAllShardRooms,
   extractServerConfig,
+  fetchScreepsShardTelemetry,
   RCL_TOTALS,
   resolveScreepsAuth,
   SCREEPS_POLL_INTERVAL_MS,
@@ -192,7 +198,8 @@ export const screepsResourcesPlugin: ServerPluginDefinition<ScreepsResourcesData
   async fetchData(ctx) {
     const cfg = ctx.getConfig<Record<string, unknown>>();
     const srv = extractServerConfig(cfg);
-    const player = String(cfg.resourcePlayer || 'Tigga').trim();
+    const rawPlayer = String(cfg.resourcePlayer || '').trim();
+    const player = (rawPlayer && rawPlayer !== 'Tigga' ? rawPlayer : srv.defaultPlayer || rawPlayer || 'Tigga').trim();
     const { token, headers, authStatus } = await resolveScreepsAuth(ctx, srv);
 
     if (player && (token || srv.serverType === 'private')) {
@@ -328,6 +335,59 @@ export const screepsResourcesPlugin: ServerPluginDefinition<ScreepsResourcesData
               };
               const snapKey = `${srv.serverUrl}|${srv.serverType === 'mmo' ? 'all' : srv.shard}|${player.toLowerCase()}`;
               ctx.storage.set('last_live_snapshot', { key: snapKey, data: liveData });
+
+              // Persist per-shard resource snapshot for the 10-minute Resource Trend chart card
+              const shardMap = new Map<string, ScreepsShardSnapshotInput>();
+              for (const rm of scanned) {
+                const sh = rm.shard || 'shard0';
+                let bucket = shardMap.get(sh);
+                if (!bucket) {
+                  bucket = {
+                    shard: sh,
+                    roomCount: 0,
+                    storageUsed: 0,
+                    storageCapacity: 0,
+                    totalResources: 0,
+                    totals: {},
+                  };
+                  shardMap.set(sh, bucket);
+                }
+                bucket.roomCount += 1;
+                bucket.storageUsed += rm.storageUsed + rm.terminalUsed;
+                bucket.storageCapacity += rm.storageCapacity + rm.terminalCapacity;
+                for (const [k, v] of Object.entries(rm.resources)) {
+                  if (v > 0) {
+                    bucket.totals[k] = (bucket.totals[k] ?? 0) + v;
+                    bucket.totalResources += v;
+                  }
+                }
+              }
+              try {
+                const snapTs = Date.now();
+                recordScreepsResourceSnapshot(
+                  srv.serverUrl,
+                  liveData.player,
+                  snapTs,
+                  Array.from(shardMap.values())
+                );
+                // Also persist per-shard CPU, Bucket, and CR telemetry alongside the 10-min resource snapshot
+                if (token || srv.serverType === 'private') {
+                  const tel = await fetchScreepsShardTelemetry(
+                    ctx,
+                    srv,
+                    headers,
+                    Array.from(shardMap.keys()).sort()
+                  );
+                  if (tel.entries.length > 0) {
+                    recordScreepsTelemetrySnapshot(srv.serverUrl, liveData.player, snapTs, tel.entries);
+                  }
+                }
+                // Immediately refresh any mounted Screeps Resource Trend cards via SSE
+                void pluginEngine.refreshPluginInstances('screeps-resource-trend');
+              } catch (err) {
+                ctx.logger.warn('Failed to persist resource history snapshot:', err);
+              }
+
               return {
                 mode: 'live',
                 statusText: `${srv.serverName} · ${uRes.user.username || player} (${scanned.length}/${entries.length} 房${
