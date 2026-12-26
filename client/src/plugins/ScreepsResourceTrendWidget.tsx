@@ -42,6 +42,7 @@ export interface ScreepsResourceTrendData {
   selectedResources: string[];
   resourceAxes?: Record<string, AxisSide>;
   rollingWindow?: number;
+  showRangeAvg?: boolean;
   enableAxisBreak?: boolean;
   intervalMinutes: number;
   sampleCount: number;
@@ -335,6 +336,8 @@ function buildAxisScale(
   }
 
   // First pass: per-series min/max and global span
+  // Always anchor Y-axis bounds to the raw sampled resource values (as well as smoothed values)
+  // so enabling rolling average never shrinks the Y-axis or truncates raw peaks/valleys.
   const seriesRanges: Array<{ sMin: number; sMax: number }> = [];
   let globalMin = Infinity;
   let globalMax = -Infinity;
@@ -342,10 +345,13 @@ function buildAxisScale(
   for (const s of validSeries) {
     let sMin = Infinity;
     let sMax = -Infinity;
-    for (const v of s.values) {
-      if (!Number.isFinite(v)) continue;
-      if (v < sMin) sMin = v;
-      if (v > sMax) sMax = v;
+    const sources = s.rawValues.length > 0 ? [s.rawValues, s.values] : [s.values];
+    for (const arr of sources) {
+      for (const v of arr) {
+        if (!Number.isFinite(v)) continue;
+        if (v < sMin) sMin = v;
+        if (v > sMax) sMax = v;
+      }
     }
     if (!Number.isFinite(sMin) || !Number.isFinite(sMax)) continue;
     if (sMin < globalMin) globalMin = sMin;
@@ -567,6 +573,7 @@ const MultiTrendChart: React.FC<{
   series: ChartSeries[];
   singleArea?: boolean;
   rollingWindow: number;
+  showRangeAvg: boolean;
   enableAxisBreak: boolean;
   emptyHint?: string;
   onEmptyClick?: () => void;
@@ -576,6 +583,7 @@ const MultiTrendChart: React.FC<{
   series,
   singleArea = false,
   rollingWindow,
+  showRangeAvg,
   enableAxisBreak,
   emptyHint,
   onEmptyClick,
@@ -665,6 +673,50 @@ const MultiTrendChart: React.FC<{
   const leftAxisColor = hasDualAxis ? leftSeries[0]?.color ?? 'var(--text-tertiary)' : 'var(--text-tertiary)';
   const rightAxisColor = hasDualAxis ? rightSeries[0]?.color ?? 'var(--text-tertiary)' : 'var(--text-tertiary)';
   const isSmoothed = rollingWindow > 1;
+
+  // Compute per-series arithmetic mean over the currently filtered range (using true raw values)
+  const rangeAvgs = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of series) {
+      const src = s.rawValues.length > 0 ? s.rawValues : s.values;
+      let sum = 0;
+      let count = 0;
+      for (const v of src) {
+        if (!Number.isFinite(v)) continue;
+        sum += v;
+        count++;
+      }
+      if (count > 0) map.set(s.id, sum / count);
+    }
+    return map;
+  }, [series]);
+
+  // Compute non-overlapping label positions for range average reference lines
+  const avgLines = useMemo(() => {
+    if (!showRangeAvg || n === 0) return [];
+    const items = series
+      .map((s) => {
+        const avg = rangeAvgs.get(s.id);
+        if (avg === undefined) return null;
+        const y = yFor(avg, s.axis);
+        const text = `均 ${fmtMetric(avg, s.metricKey ?? s.id)}`;
+        return { s, avg, y, labelY: y - 3, text };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => a.y - b.y);
+
+    // Clamp & gently separate vertically adjacent labels so multi-series mean tags don't overlap
+    const minY = padT + 9;
+    const maxY = padT + plotH - 3;
+    for (let i = 0; i < items.length; i++) {
+      let ly = Math.max(minY, Math.min(maxY, items[i].y - 3));
+      if (i > 0 && ly - items[i - 1].labelY < 11) {
+        ly = Math.min(maxY, items[i - 1].labelY + 11);
+      }
+      items[i].labelY = ly;
+    }
+    return items;
+  }, [showRangeAvg, n, series, rangeAvgs, leftScale, rightScale, hasDualAxis, padT, plotH]);
 
   return (
     <div ref={boxRef} className="relative w-full h-full min-h-[70px] select-none">
@@ -886,7 +938,7 @@ const MultiTrendChart: React.FC<{
               series.map((s) => {
                 const linePath = buildSmoothPath(s.values, s.axis);
                 const areaPath = `${linePath} L ${xFor(n - 1).toFixed(1)} ${(padT + plotH).toFixed(1)} L ${xFor(0).toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
-                const ghostRawPath = isSmoothed && series.length === 1 ? buildSmoothPath(s.rawValues, s.axis) : '';
+                const ghostRawPath = isSmoothed && series.length <= 2 ? buildSmoothPath(s.rawValues, s.axis) : '';
                 return (
                   <g key={s.id}>
                     {singleArea && series.length === 1 && leftScale.breaks.length === 0 && (
@@ -898,7 +950,7 @@ const MultiTrendChart: React.FC<{
                         clipPath={`url(#${gradId}-plot)`}
                         fill="none"
                         stroke={s.color}
-                        strokeOpacity="0.25"
+                        strokeOpacity={series.length === 1 ? '0.28' : '0.16'}
                         strokeWidth="1.1"
                         strokeLinecap="round"
                         strokeLinejoin="round"
@@ -920,6 +972,38 @@ const MultiTrendChart: React.FC<{
                   </g>
                 );
               })}
+
+            {/* Current Filtered Time-Range Average Reference Line(s) */}
+            {showRangeAvg &&
+              avgLines.map(({ s, avg, y, labelY, text }) => (
+                <g key={`avg-${s.id}`}>
+                  <title>{`${s.label} 当前范围均值: ${fmtMetric(avg, s.metricKey ?? s.id)}`}</title>
+                  <line
+                    x1={padL}
+                    y1={y}
+                    x2={padL + plotW}
+                    y2={y}
+                    stroke={s.color}
+                    strokeOpacity={series.length === 1 ? '0.82' : '0.68'}
+                    strokeWidth="1.35"
+                    strokeDasharray="5 3.5"
+                  />
+                  <text
+                    x={padL + plotW - 2}
+                    y={labelY}
+                    textAnchor="end"
+                    fontSize="8.5"
+                    fontWeight="600"
+                    fill={s.color}
+                    stroke="var(--glass-bg-elevated)"
+                    strokeWidth="2.6"
+                    paintOrder="stroke"
+                    className="tabular-nums"
+                  >
+                    {text}
+                  </text>
+                </g>
+              ))}
 
             {hoverIdx !== null && (
               <g>
@@ -1030,6 +1114,11 @@ const MultiTrendChart: React.FC<{
                           ({fmtDelta(d, s.metricKey ?? s.id)})
                         </span>
                       ) : null}
+                      {showRangeAvg && rangeAvgs.has(s.id) && (
+                        <span className="ml-1 text-[8.5px] font-normal opacity-70">
+                          均{fmtMetric(rangeAvgs.get(s.id), s.metricKey ?? s.id)}
+                        </span>
+                      )}
                     </span>
                   </div>
                 );
@@ -1058,6 +1147,7 @@ export const ScreepsResourceTrendWidget: PluginWidgetComponent<ScreepsResourceTr
   const selectedResources = data?.selectedResources ?? [];
   const manualAxes = data?.resourceAxes ?? {};
   const rollingWindow = data?.rollingWindow ?? 1;
+  const showRangeAvg = data?.showRangeAvg === true;
   const enableAxisBreak = data?.enableAxisBreak !== false;
   const isEmptySelection = selectedResources.length === 0;
   const isMultiResource = selectedResources.length > 1;
@@ -1093,7 +1183,7 @@ export const ScreepsResourceTrendWidget: PluginWidgetComponent<ScreepsResourceTr
           targetShard ? p.perShard[targetShard]?.values[resKey] ?? 0 : p.all.values[resKey] ?? 0
         );
         const values = computeRollingAverage(rawValues, rollingWindow);
-        const maxVal = values.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+        const maxVal = rawValues.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
         return {
           id: resKey,
           label: shortResLabel(resKey, catalog),
@@ -1130,7 +1220,7 @@ export const ScreepsResourceTrendWidget: PluginWidgetComponent<ScreepsResourceTr
       const rawShards = data.shards.map((sh, idx) => {
         const rawValues = data.points.map((p) => p.perShard[sh]?.values[resKey] ?? 0);
         const values = computeRollingAverage(rawValues, rollingWindow);
-        const maxVal = values.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+        const maxVal = rawValues.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
         return {
           id: sh,
           label: `${shortShardLabel(sh)}·${resLabel}`,
@@ -1416,6 +1506,19 @@ export const ScreepsResourceTrendWidget: PluginWidgetComponent<ScreepsResourceTr
                 )}
 
                 <span className="inline-flex items-center gap-1 text-[9px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                  {showRangeAvg && !isMultiResource && chartModel.series.length === 1 && chartModel.series[0].rawValues.length > 0 && (
+                    <span
+                      className="rounded px-1 py-0.5 text-[8px] font-semibold leading-none"
+                      style={{ background: `${chartModel.series[0].color}22`, color: chartModel.series[0].color }}
+                    >
+                      均
+                      {fmtMetric(
+                        chartModel.series[0].rawValues.reduce((a, b) => a + b, 0) /
+                          chartModel.series[0].rawValues.length,
+                        primaryKey
+                      )}
+                    </span>
+                  )}
                   {rollingWindow > 1 && (
                     <span className="rounded px-1 py-0.5 text-[8px] font-semibold bg-[#0A84FF]/15 text-[#0A84FF] leading-none">
                       MA{rollingWindow}
@@ -1432,6 +1535,7 @@ export const ScreepsResourceTrendWidget: PluginWidgetComponent<ScreepsResourceTr
                   series={chartModel.series}
                   singleArea={chartModel.singleArea}
                   rollingWindow={rollingWindow}
+                  showRangeAvg={showRangeAvg}
                   enableAxisBreak={enableAxisBreak}
                   emptyHint={
                     isEmptySelection

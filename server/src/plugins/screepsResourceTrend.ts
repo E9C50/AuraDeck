@@ -46,6 +46,7 @@ export interface ScreepsResourceTrendData {
   selectedResources: string[];
   resourceAxes: Record<string, 'left' | 'right'>;
   rollingWindow: number;
+  showRangeAvg: boolean;
   enableAxisBreak: boolean;
   intervalMinutes: number;
   sampleCount: number;
@@ -369,6 +370,12 @@ export const screepsResourceTrendPlugin: ServerPluginDefinition<ScreepsResourceT
         defaultValue: '1',
       },
       {
+        key: 'showRangeAvg',
+        label: '显示当前时间范围平均值线 (在图表上叠加绘制当前筛选时间段内的均值参考线)',
+        type: 'boolean',
+        defaultValue: false,
+      },
+      {
         key: 'enableAxisBreak',
         label: '纵轴断层截断 (同轴多曲线高低落差过大时，自动压缩中间空白并标注断层)',
         type: 'boolean',
@@ -385,6 +392,7 @@ export const screepsResourceTrendPlugin: ServerPluginDefinition<ScreepsResourceT
     const resourceAxes = parseResourceAxes(cfg.resourceAxes);
     const rollingRaw = Number(cfg.rollingWindow ?? 1);
     const rollingWindow = [1, 3, 6, 12, 24, 36].includes(rollingRaw) ? rollingRaw : 1;
+    const showRangeAvg = cfg.showRangeAvg === true;
     const enableAxisBreak = cfg.enableAxisBreak !== false;
 
     const preset = findGlobalScreepsPreset(String(cfg.serverPresetId || '').trim());
@@ -659,6 +667,7 @@ export const screepsResourceTrendPlugin: ServerPluginDefinition<ScreepsResourceT
         selectedResources,
         resourceAxes,
         rollingWindow,
+        showRangeAvg,
         enableAxisBreak,
         intervalMinutes: telemetryOnly ? 2 : 10,
         sampleCount,
